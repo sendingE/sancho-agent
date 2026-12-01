@@ -64,7 +64,7 @@ async function main() {
     await js(`document.querySelector(${JSON.stringify(selector)}).click()`);
   };
 
-  await waitFor("the initialized workbench", () => exists(".agent-pane"), diagnostics);
+  await waitFor("the initial pane to finish opening", () => exists('.agent-pane[data-sync-status="synced"]'), diagnostics);
   const auth = await js("window.sancho.request('auth/status')");
   assert.equal(auth.loggedIn, false, "The native provider must be signed out for this regression");
   await js(`(() => {
