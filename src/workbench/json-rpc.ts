@@ -57,6 +57,8 @@ export function openJsonRpc(options: ExternalAgentConnectOptions, args: readonly
           handlers.notification(message.method, message.params);
           return;
         }
+        // Register the request synchronously. A following line can cancel it
+        // before this handler's eventual reply, even within the same chunk.
         void handlers.request(message.method, message.params, id).then(
           result => {
             if (result !== IGNORE_RPC_RESPONSE) reply({ jsonrpc: "2.0", id, result: result ?? null });
