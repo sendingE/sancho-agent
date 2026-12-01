@@ -2,7 +2,8 @@ import { installDialogFocus } from "./dialog-frame.js";
 import { canSetModelEffort, displayModelEffort, displayModelProvider, language, localizeDocument, sessionDisplayPhase, sessionDisplayTitle, t as translate } from "../i18n.js";
 import { standardPriceInputLimit } from "../../providers/bundled-model-limits.js";
 import type { DesktopLayoutState, LayoutNode, NativeWindowState, WorkspaceWindowState, PaneState } from "../layout-state.js";
-import type { SessionSummary } from "../../workbench/session.js";
+import type { SessionSummary, WorkbenchApproval } from "../../workbench/session.js";
+import type { ExternalAgentId } from "../../workbench/external-agent.js";
 import { AgentPane, type OpenSession } from "./pane.js";
 import { parseComposerCommand } from "../composer-command.js";
 import { isSessionBusy, queuesComposerInput } from "./activity.js";
@@ -14,7 +15,7 @@ import { installBackupSettings } from "./backup.js";
 import { installExtensionsSettings } from "./extensions.js";
 import { setWorkspaceSkillCommands } from "./composer-commands.js";
 import { contextNotice } from "./context.js";
-import type { ApprovalRequest, SessionPermissions } from "../../security/approval.js";
+import type { SessionPermissions } from "../../security/approval.js";
 import { canonicalKey, parseKeyboardSettings, shortcutBindings, shortcutActionId, validateKeyboardSettings, resolveShortcut, type ShortcutBinding, type ShortcutOutcome } from "../shortcuts.js";
 import { orderedPanes } from "../pane-layout.js";
 import { composerPrefixSelection } from "../prompt-model.js";
@@ -119,7 +120,7 @@ const previousSessions=new Map<string,string>();
 const notices:Array<{id:string;time:string;message:string}>=[];
 const clockViews=new Map<string,()=>void>();
 let numberPicker:{windowId:string;ids:string[];close():void}|undefined;
-const approvals = new Map<string, ApprovalRequest>();
+const approvals = new Map<string, WorkbenchApproval>();
 const resolvedApprovals = new Set<string>();
 const sessionPermissions = new Map<string, SessionPermissions>();
 
@@ -136,7 +137,7 @@ function workspace(): WorkspaceWindowState | undefined {
 function activePane(): AgentPane | undefined { return panes.get(workspace()?.activePaneId ?? ""); }
 const openWorkspaceNetworkSettings = installPermissionSettings(() => activePane()?.opened?.session.id);
 installStorageSettings();
-installBackupSettings(() => activePane()?.opened?.session.id);
+installBackupSettings(() => activePane()?.opened?.session);
 const extensionsUi = installExtensionsSettings({
   getWorkspace: () => activePane()?.opened?.session.cwd ?? activePane()?.state.cwd,
   insertIntoComposer: (text) => {
@@ -187,11 +188,23 @@ function receiveLayout(value: DesktopSnapshot): void {
           const owner = paneOwner(state.id); if (!owner||panes.get(state.id)!==pane) return;
           void window.sancho.desktopCommand("set_pane_view", { windowId: owner.id, paneId: state.id, draft, scrollTop, contextClipIds, contextOriginalImageIds, draftRevision }).catch(() => undefined);
         },
-        submit: async (message, contextClipIds = [], contextOriginalImageIds = []) => {
+        submit: async (message, contextClipIds = [], contextOriginalImageIds = [], queue = false) => {
           const target = panes.get(state.id);
           if (target!==pane||!target?.opened||!target.synchronized) throw new Error(translate("The original pane has closed or the session is still syncing. Your message was not sent.", "原分屏已经关闭或会话尚未同步，消息未发送。"));
           const composerCommand = parseComposerCommand(message);
           const sessionId = target.opened.session.id;
+          if (target.opened.external) {
+            if (composerCommand) {
+              const error = new Error(translate("Use the external agent's CLI for this command.", "此命令请在外部 Agent 自己的 CLI 中使用。"));
+              showError(error); throw error;
+            }
+            const runId = target.opened.state.activeRunId;
+            const method = !runId ? "turn/start" : !queue && target.opened.external.capabilities.steer && !target.opened.external.stopping && !target.opened.pendingApprovals?.length
+              ? "turn/steer" : "turn/queue";
+            try { await window.sancho.request(method, { sessionId, runId, message, contextClipIds, contextOriginalImageIds }); }
+            catch (error) { showError(error); throw error; }
+            return;
+          }
           if (composerCommand?.name === "stop") {
             try {
               if (composerCommand.arguments) throw new Error(translate("Usage: /stop. It takes no arguments and stops background processes registered to this session.", "用法：/stop（不接受参数，只停止本会话已登记的后台程序）"));
@@ -237,6 +250,12 @@ function receiveLayout(value: DesktopSnapshot): void {
           const sessionId = panes.get(state.id)?.opened?.session.id;
           if (sessionId) await window.sancho.request("session/queue/resume", { sessionId }).catch(showError);
         },
+        removeQueuedInput: async (inputId) => {
+          const sessionId = pane?.opened?.session.id;
+          if (panes.get(state.id) === pane && pane?.synchronized && sessionId) {
+            await window.sancho.request("workbench/queue/remove", { sessionId, inputId }).catch(showError);
+          }
+        },
         stop: async () => {
           if(panes.get(state.id)!==pane)return;
           const target = panes.get(state.id), sessionId = target?.opened?.session.id ?? target?.state.sessionId;
@@ -251,7 +270,8 @@ function receiveLayout(value: DesktopSnapshot): void {
         checkConnection: () => { void checkConnection(pane).catch(showError); },
         approve: async (approvalId, choice) => {
           if (panes.get(state.id)!==pane || !pane?.synchronized) throw new Error(translate("The session is still syncing. Approval was not submitted.", "会话尚未同步，授权未提交。"));
-          await window.sancho.request("approval/respond", { approvalId, choice });
+          if (typeof choice === "string") await window.sancho.request("approval/respond", { approvalId, choice });
+          else await window.sancho.request("approval/respond", { sessionId: pane.opened?.session.id, approvalId, optionId: choice.optionId });
         },
         retrySync: () => {
           const owner = paneOwner(state.id);
@@ -493,7 +513,7 @@ function installSessionSnapshot(pane: AgentPane, opened: OpenSession): void {
     if (opened.permissions) sessionPermissions.set(opened.session.id, opened.permissions);
   }
   if (acceptVersion(summaryVersions, opened.session.id, opened.sync, true)) upsert(opened.session);
-  if (typeof extensionsUi !== "undefined") void extensionsUi.refreshSkillsForWorkspace(opened.session.cwd);
+  if (!opened.external && typeof extensionsUi !== "undefined") void extensionsUi.refreshSkillsForWorkspace(opened.session.cwd);
 }
 
 function applySessionEvent(pane: AgentPane, message: Notification): void {
@@ -501,7 +521,7 @@ function applySessionEvent(pane: AgentPane, message: Notification): void {
   const opened = pane.opened;
   if (!opened) return;
   if (message.method === "approval/requested") {
-    const approval = params as unknown as ApprovalRequest;
+    const approval = params as unknown as WorkbenchApproval;
     opened.pendingApprovals = [...(opened.pendingApprovals ?? []).filter(item => item.approvalId !== approval.approvalId), approval];
     pane.setApprovals(opened.pendingApprovals);
   } else if (message.method === "approval/resolved") {
@@ -537,6 +557,15 @@ function renderSessions(): void {
     const title = document.createElement("span");
     title.className = "session-title";
     title.textContent = `${session.active ? "● " : ""}${displayTitle}`;
+    if (session.backend) {
+      const agent = availableAgents.find(entry => entry.id === session.backend);
+      if (agent && agent.label !== displayTitle) {
+        const backend = document.createElement("span");
+        backend.className = "session-path";
+        backend.textContent = agent.label;
+        title.append(" · ", backend);
+      }
+    }
     const path = document.createElement("span");
     path.className = "session-path";
     const folder = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -561,6 +590,7 @@ function renderSessions(): void {
 }
 
 let choosingWorkspace = false;
+let availableAgents: Array<{ id: ExternalAgentId; label: string; command: string }> = [];
 
 async function createSession(chooseFolder = false): Promise<void> {
   const tab = workspace();
@@ -583,6 +613,8 @@ async function createSession(chooseFolder = false): Promise<void> {
   choosingWorkspace = true;
   try {
     let cwd: string | null;
+    let agent: ExternalAgentId | undefined;
+    let executable: string | undefined;
     if (chooseFolder) cwd = await window.sancho.selectWorkspace();
     else {
       const recent = [...new Set(sessions.map(session => session.cwd))]
@@ -600,17 +632,42 @@ async function createSession(chooseFolder = false): Promise<void> {
             group: translate("Recent workspace", "最近工作区"),
             detail: folder,
           })),
+          ...(availableAgents.length ? [{ id: "external", label: translate("External agent…", "外部 Agent…") }] : []),
         ],
       });
       if (!selected) return;
       assertSource();
       const [choice] = selected;
-      if (choice === "browse") cwd = await window.sancho.selectWorkspace();
+      if (choice === "external") {
+        const selectedAgent = (await pick({
+          title: translate("Choose an external agent", "选择外部 Agent"),
+          acceptOnClick: true,
+          items: availableAgents.map(item => ({ id: item.id, label: item.label, detail: item.command })),
+        }))?.[0];
+        const backend = availableAgents.find(item => item.id === selectedAgent);
+        if (!backend) return;
+        agent = backend.id;
+        const selectedFolder = (await pick({
+          title: translate("Choose the agent's workspace", "选择 Agent 的工作区"),
+          acceptOnClick: true,
+          items: [{ id: "current", label: translate("Current workspace", "当前工作区"), detail: current },
+            { id: "browse", label: translate("Choose or create a folder…", "选择或创建文件夹…") }],
+        }))?.[0];
+        if (!selectedFolder) return;
+        cwd = selectedFolder === "browse" ? await window.sancho.selectWorkspace() : current;
+        if (!cwd) return;
+        executable = await textPrompt({
+          title: translate(`Open ${backend.label}`, `打开 ${backend.label}`),
+          label: translate(`Executable path (leave empty to find ${backend.command} automatically)`, `程序路径（留空时自动查找 ${backend.command}）`),
+          validate: value => value.trim() && !value.trim().startsWith("/") ? translate("Use an absolute path.", "请输入绝对路径。") : undefined,
+        });
+        if (executable === undefined) return;
+      } else if (choice === "browse") cwd = await window.sancho.selectWorkspace();
       else cwd = choice === "current" ? current : choice ?? null;
     }
     if (!cwd) return;
     assertSource();
-    await command("new_session", { cwd, windowId: tab.id, paneId, expectedSessionId, expectedCwd });
+    await command("new_session", { cwd, windowId: tab.id, paneId, expectedSessionId, expectedCwd, ...(agent ? { agent, executable } : {}) });
   } finally {
     choosingWorkspace = false;
   }
@@ -666,7 +723,11 @@ function updateControls(): void {
   const pane = activePane();
   $("workspace-name").textContent = pane?.state.cwd.split("/").filter(Boolean).slice(-2).join("/") ?? translate("Workspace", "工作区");
   $("workspace-button").title = [translate("Start a new session in a folder", "选文件夹并新建会话"), pane?.state.cwd].filter(Boolean).join("\n");
-  $("auth-dot").classList.toggle("connected", providerReady(activeProvider(pane)));
+  const external = Boolean(pane?.opened?.external);
+  $("auth-dot").classList.toggle("connected", !external && providerReady(activeProvider(pane)));
+  for (const id of ["credentials-button", "permissions-button", "extensions-button", "processes-button"]) {
+    $(id).classList.toggle("hidden", external);
+  }
   for (const current of panes.values()) current.updateModelConnection();
   if ($<HTMLDialogElement>("connection-dialog").open) updateProviderActions();
 }
@@ -1174,9 +1235,13 @@ function notification(message: Notification): void {
     return;
   }
   if (message.method === "runtime/disconnected") {
-    approvals.clear(); sessionPermissions.clear();
-    for (const sync of synchronizers.values()) sync.disconnect();
-    for (const pane of panes.values()) pane.disconnect(String(params.message ?? "Runtime disconnected"));
+    for (const [id, approval] of approvals) if (!approval.externalOptions) approvals.delete(id);
+    sessionPermissions.clear();
+    for (const [id, pane] of panes) {
+      if (pane.opened?.external) continue;
+      synchronizers.get(id)?.disconnect();
+      pane.disconnect(String(params.message ?? "Runtime disconnected"));
+    }
     toast(translate("The runtime disconnected. Restart Sancho. Drafts are kept and completed operations stay in effect.", "运行服务已断开，请重启 Sancho。草稿会保留，已执行操作不会回滚。"));
     return;
   }
@@ -1211,7 +1276,7 @@ function notification(message: Notification): void {
   }
   for (const sync of synchronizers.values()) sync.accept(message);
   if (message.method === "approval/requested") {
-    const approval = params as unknown as ApprovalRequest;
+    const approval = params as unknown as WorkbenchApproval;
     if (acceptApprovalVersion(approval.sessionId, params.sync)) approvals.set(approval.approvalId, approval);
     showApprovals();
     return;
@@ -1606,6 +1671,7 @@ async function refreshProcesses(): Promise<void> {
 }
 
 async function start(): Promise<void> {
+  availableAgents = await window.sancho.request("workbench/agents").catch(() => []) as typeof availableAgents;
   installDialogFocus();
   setDialogErrorHandler(showError);
   configurePromptKeys({mode:()=>parseKeyboardSettings(snapshot?.state.keyboard).statusKeys,paste:async()=>((await window.sancho.desktopCommand("buffer_list")as CopyBuffer[])[0]?.text??""),error:showError});
@@ -1698,7 +1764,7 @@ async function start(): Promise<void> {
   window.sancho.onNotification(notification);
   window.sancho.onDesktopState(receiveLayout);
   try {
-    const initial = await window.sancho.request("initialize") as { server: { version: string; runtimeId: string }; sessions: SessionSummary[]; auth: Record<string, unknown>; pendingApprovals?: ApprovalRequest[]; sessionPermissions?: (SessionPermissions & { sessionId: string })[] };
+    const initial = await window.sancho.request("initialize") as { server: { version: string; runtimeId: string }; sessions: SessionSummary[]; auth: Record<string, unknown>; pendingApprovals?: WorkbenchApproval[]; sessionPermissions?: (SessionPermissions & { sessionId: string })[] };
     runtimeId = initial.server.runtimeId;
     $("app-version").textContent = `v${initial.server.version}`;
     sessions = initial.sessions;

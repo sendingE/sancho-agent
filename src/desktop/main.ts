@@ -13,6 +13,8 @@ import type { UserImage } from "../runtime/types.js";
 import type { JsonRpcNotification } from "../runtime-host/protocol.js";
 import { workbenchRequestTimeoutMs, type WorkbenchBackend } from "../workbench/backend.js";
 import { SanchoBackend } from "../workbench/sancho-backend.js";
+import { WorkbenchRouter } from "../workbench/router.js";
+import { codexDriver } from "../workbench/drivers/codex.js";
 import { teamPaneRequestMethod, teamPaneResultMethod } from "../runtime-host/team-pane-bridge.js";
 import {
   activeWorkspaceWindow,
@@ -64,6 +66,7 @@ const runtimeMethods = new Set([
   "models/list", "providers/list", "providers/save_key", "providers/remove_key",
   "connection/check",
   "session/list",
+  "workbench/agents", "workbench/session/create", "workbench/queue/remove", "workbench/backup/capture",
   "session/create",
   "session/open",
   "session/title/generate",
@@ -87,7 +90,9 @@ const runtimeMethods = new Set([
   "session/processes/stop_background",
 ]);
 
-const runtime: WorkbenchBackend = new SanchoBackend(join(__dirname, "..", "runtime-host", "main.js"));
+const runtime: WorkbenchBackend = new WorkbenchRouter(
+  new SanchoBackend(join(__dirname, "..", "runtime-host", "main.js")), resolveSanchoHome(), { codex: codexDriver },
+);
 const browserWindows = new Map<string, BrowserWindow>();
 let contextWindow: BrowserWindow | undefined;
 let contextDrag: { text: string; payload: unknown } | undefined;
@@ -719,9 +724,14 @@ function runDesktopCommand(nativeWindowId: string, command: string, params: unkn
         }
         const current = cwd === sourceCwd ? selected : await realpath(sourceCwd).catch(() => undefined);
         const native = activeSource();
-        if (selected === current) switchPaneSession(source, null, selected);
+        const external = values.agent === undefined ? undefined : (await runtime.request("workbench/session/create", {
+          agent: values.agent, cwd: selected, executable: values.executable,
+        }) as { session: { id: string } }).session.id;
+        activeSource();
+        if (selected === current) switchPaneSession(source, external ?? null, selected);
         else {
           const tab = createWorkspaceWindow(selected, String(native.windows.length));
+          if (external && tab.root.type === "pane") tab.root.sessionId = external;
           native.windows.push(tab);
           activateWorkspaceWindow(native, tab.id);
         }

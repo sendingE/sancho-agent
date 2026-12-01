@@ -1,4 +1,5 @@
 import { language, t } from "../i18n.js";
+import type { SessionSummary } from "../../workbench/session.js";
 import type { BackupMode, BackupStatus, WorkspaceSnapshot } from "../../backup/store.js";
 import type { BackupCleanupPreview, BackupCleanupResult } from "../../backup/maintenance.js";
 import { button, createDialogFrame, element, emptyState, field, pill, section } from "./dialog-frame.js";
@@ -12,13 +13,17 @@ function backupCounts(item: BackupCleanupPreview["projects"][number]): string {
   return t(`Available: ${available} · Pending cleanup: ${pending} · Removed: ${removed}`, `可用 ${available} 份 · 清理中 ${pending} 份 · 已清理 ${removed} 份`);
 }
 
-export function installBackupSettings(sessionId: () => string | undefined): void {
+export function installBackupSettings(currentSession: () => SessionSummary | undefined): void {
   document.getElementById("backup-button")!.addEventListener("click", () => {
-    const id = sessionId();
+    const session = currentSession();
+    const id = session?.id;
+    const external = Boolean(session?.backend);
     const { dialog, body, footer } = createDialogFrame({
       className: "backup-settings", iconFrom: "backup-button",
       title: t("Workspace Backup", "工作区备份"),
-      subtitle: t("Sancho takes one backup per turn before the first approved file write or shell command. Project backups expire after 15 days of inactivity. The total target is 500 MiB. Sancho packs backups first, then removes older ones, keeping at least one for each unexpired workspace. Automatic cleanup skips open projects. Manual cleanup can process idle projects in this instance. Cleanup is permanent and leaves the workspace, Git, and chats intact. Restore is unavailable.", "每轮首次获批的写文件或 Shell 命令前保存一次。闲置 15 天清空项目备份；全部项目合计目标 500 MiB，先打包再淘汰旧备份，未过期项目至少留一份。自动清理跳过打开的项目；手动可清理本实例的空闲项目。清理不可撤销，不修改工作目录、用户 Git 或聊天。暂不提供恢复。"),
+      subtitle: external
+        ? t("Take a snapshot of this local workspace when you choose. The external agent controls its own file operations. Workspace restoration is unavailable.", "手动为当前工作区保存快照。文件操作由外部 Agent 控制，暂不提供工作区恢复。")
+        : t("Sancho takes one backup per turn before the first approved file write or shell command. Project backups expire after 15 days of inactivity. The total target is 500 MiB. Sancho packs backups first, then removes older ones, keeping at least one for each unexpired workspace. Automatic cleanup skips open projects. Manual cleanup can process idle projects in this instance. Cleanup is permanent and leaves the workspace, Git, and chats intact. Restore is unavailable.", "每轮首次获批的写文件或 Shell 命令前保存一次。闲置 15 天清空项目备份；全部项目合计目标 500 MiB，先打包再淘汰旧备份，未过期项目至少留一份。自动清理跳过打开的项目；手动可清理本实例的空闲项目。清理不可撤销，不修改工作目录、用户 Git 或聊天。暂不提供恢复。"),
     });
     const error = element("p", "dialog-message"); error.setAttribute("role", "alert");
     const report = (text: string, tone: "error" | "success" | "warning" = "error") => { error.textContent = text; error.className = `dialog-message ${text ? tone : ""}`; };
@@ -34,6 +39,8 @@ export function installBackupSettings(sessionId: () => string | undefined): void
     const save = button(t("Save Settings", "保存设置"));
     const modeRow = element("div", "dialog-inline");
     modeRow.append(field(t("Backup mode", "备份模式"), mode), save);
+    const capture = button(t("Take Snapshot", "保存快照"));
+    if (external) modeRow.append(capture);
     const current = section(t("This workspace", "当前工作区"));
     current.content.append(status, modeRow);
 
@@ -64,31 +71,33 @@ export function installBackupSettings(sessionId: () => string | undefined): void
     const close = button(t("Close", "关闭")); close.onclick = () => dialog.close();
     const load = async () => {
       report("");
-      const inventory = await window.sancho.request("backup/preview", {}) as BackupCleanupPreview;
-      const totalMiB = (inventory.totalBytes / 1024 / 1024).toFixed(2);
-      usage.textContent = t(
-        `Backup space: ${totalMiB} MiB / target 500 MiB · Expires after 15 days without a backup attempt`,
-        `备份实际占用 ${totalMiB} MiB / 目标 500 MiB · 最近备份尝试后闲置 15 天`,
-      ) + (inventory.warnings.length ? "\n" + inventory.warnings.join("\n") : "");
-      const ratio = Math.min(1, inventory.totalBytes / targetBytes);
-      meterFill.style.width = `${Math.max(ratio > 0 ? 1.5 : 0, ratio * 100)}%`; meter.classList.toggle("warn", ratio >= 0.8);
-      const selected = project.value; project.replaceChildren();
-      for (const item of inventory.projects) {
-        const option = document.createElement("option"); option.value = item.key;
-        option.textContent = [item.workspace || item.key, backupCounts(item),
-          item.active ? t("In use", "使用中") : "", item.error ? t("Retained due to an error", "异常保留") : "",
-        ].filter(Boolean).join(" · ");
-        project.append(option);
+      if (!external) {
+        const inventory = await window.sancho.request("backup/preview", {}) as BackupCleanupPreview;
+        const totalMiB = (inventory.totalBytes / 1024 / 1024).toFixed(2);
+        usage.textContent = t(
+          `Backup space: ${totalMiB} MiB / target 500 MiB · Expires after 15 days without a backup attempt`,
+          `备份实际占用 ${totalMiB} MiB / 目标 500 MiB · 最近备份尝试后闲置 15 天`,
+        ) + (inventory.warnings.length ? "\n" + inventory.warnings.join("\n") : "");
+        const ratio = Math.min(1, inventory.totalBytes / targetBytes);
+        meterFill.style.width = `${Math.max(ratio > 0 ? 1.5 : 0, ratio * 100)}%`; meter.classList.toggle("warn", ratio >= 0.8);
+        const selected = project.value; project.replaceChildren();
+        for (const item of inventory.projects) {
+          const option = document.createElement("option"); option.value = item.key;
+          option.textContent = [item.workspace || item.key, backupCounts(item),
+            item.active ? t("In use", "使用中") : "", item.error ? t("Retained due to an error", "异常保留") : "",
+          ].filter(Boolean).join(" · ");
+          project.append(option);
+        }
+        if ([...project.options].some(option => option.value === selected)) project.value = selected;
+        const showProject = () => {
+          const item = inventory.projects.find(item => item.key === project.value);
+          const retry = item?.recoveryPending ? t(" · Previous cleanup pending resume or recovery", " · 上次清理待续做/回收") : "";
+          projectDetails.textContent = item ? `${backupCounts(item)}${retry}` : t("No workspace backups yet.", "暂无项目备份。");
+        };
+        project.onchange = showProject; showProject();
+        projectField.hidden = !project.options.length;
+        clear.disabled = !project.options.length;
       }
-      if ([...project.options].some(option => option.value === selected)) project.value = selected;
-      const showProject = () => {
-        const item = inventory.projects.find(item => item.key === project.value);
-        const retry = item?.recoveryPending ? t(" · Previous cleanup pending resume or recovery", " · 上次清理待续做/回收") : "";
-        projectDetails.textContent = item ? `${backupCounts(item)}${retry}` : t("No workspace backups yet.", "暂无项目备份。");
-      };
-      project.onchange = showProject; showProject();
-      projectField.hidden = !project.options.length;
-      clear.disabled = !project.options.length;
       if (!id) {
         workspacePath.hidden = true; statusPills.replaceChildren(pill(t("No session", "未打开会话"), "muted"));
         directory.textContent = t("No session is open. You can still manage existing backups.", "未打开会话；可以管理已有项目备份。"); mode.disabled = true; save.disabled = true;
@@ -97,6 +106,7 @@ export function installBackupSettings(sessionId: () => string | undefined): void
       }
       const state = await window.sancho.request("backup/status", { sessionId: id }) as BackupStatus;
       mode.value = state.mode;
+      capture.disabled = !state.enabled;
       workspacePath.textContent = state.workspace;
       const projectKind = state.gitManaged === null ? t("Off, Git not checked", "已关闭，未检测 Git")
         : state.gitManaged ? t("Git project", "Git 项目") : t("Non-Git directory", "非 Git 目录");
@@ -104,7 +114,8 @@ export function installBackupSettings(sessionId: () => string | undefined): void
       directory.textContent = t(`Backup directory: ${state.directory}`, `备份目录：${state.directory}`);
       const snapshots = await window.sancho.request("backup/list", { sessionId: id }) as WorkspaceSnapshot[];
       entries.replaceChildren();
-      if (!snapshots.length) entries.append(emptyState(t("No backups yet. With backups enabled, the first approved file write or shell operation creates one.", "暂无备份。开启后，首次获批的写文件或 Shell 操作前会创建。")));
+      if (!snapshots.length) entries.append(emptyState(external ? t("No snapshots yet.", "暂无快照。")
+        : t("No backups yet. With backups enabled, the first approved file write or shell operation creates one.", "暂无备份。开启后，首次获批的写文件或 Shell 操作前会创建。")));
       for (const item of snapshots) {
         const details = element("details", "backup-snapshot"), summary = element("summary"), files = element("pre", "backup-files");
         const createdAt = new Date(item.createdAt).toLocaleString(language);
@@ -127,8 +138,21 @@ export function installBackupSettings(sessionId: () => string | undefined): void
       save.disabled = true;
       try {
         await window.sancho.request("backup/configure", { sessionId: id, mode: mode.value as BackupMode });
-        await load(); report(t("Saved for future backup attempts. An attempt already made this turn will not repeat.", "已保存，供后续备份尝试使用；本轮若已尝试过则不再重复。"), "success");
+        await load();
+        report(external ? t("Snapshot settings saved.", "已保存快照设置。")
+          : t("Saved for future backup attempts. An attempt already made this turn will not repeat.", "已保存，供后续备份尝试使用；本轮若已尝试过则不再重复。"), "success");
       } catch (cause) { report(String(cause)); } finally { save.disabled = false; }
+    };
+    capture.onclick = async () => {
+      capture.disabled = true;
+      try {
+        const result = await window.sancho.request("workbench/backup/capture", { sessionId: id });
+        await load();
+        report(result ? t("Snapshot saved.", "快照已保存。") : t("Backups are disabled for this workspace.", "此工作区尚未启用备份。"), result ? "success" : "warning");
+      } catch (cause) {
+        capture.disabled = false;
+        report(String(cause));
+      }
     };
     refresh.onclick = () => { void load().catch(cause => report(String(cause))); };
     const preview = async (action: "prune" | "clear") => {
@@ -173,7 +197,7 @@ export function installBackupSettings(sessionId: () => string | undefined): void
       finally { confirm.hidden = true; confirm.disabled = false; syncPreview(); }
     };
     dialog.addEventListener("close", () => dialog.remove());
-    body.append(current.root, history.root, cleanup.root, error);
+    body.append(current.root, history.root, ...(external ? [] : [cleanup.root]), error);
     footer.append(close);
     document.body.append(dialog); dialog.showModal();
     void load().catch(cause => report(String(cause)));
