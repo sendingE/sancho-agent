@@ -1,3 +1,7 @@
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { piDriver } from "../src/workbench/drivers/pi.js";
 import { openJsonLines } from "../src/workbench/json-lines.js";
@@ -9,7 +13,7 @@ type Message = Record<string, unknown>;
 
 const input = { text: "Read the project", images: [] };
 
-function fakePi(remoteSessionId?: string, reportedSessionId = "pi-native-id") {
+function fakePi(remoteSessionId?: string, reportedSessionId = "pi-native-id", sessionFile = `/tmp/pi/${reportedSessionId}.jsonl`) {
   let handlers: Parameters<typeof openJsonLines>[2];
   const events: ExternalAgentEvent[] = [];
   const write = vi.fn(async (message: Message) => {
@@ -19,7 +23,7 @@ function fakePi(remoteSessionId?: string, reportedSessionId = "pi-native-id") {
         type: "response",
         command: "get_state",
         success: true,
-        data: { sessionId: reportedSessionId, sessionFile: `/tmp/pi/${reportedSessionId}.jsonl` },
+        data: { sessionId: reportedSessionId, sessionFile },
       });
     }
   });
@@ -73,6 +77,7 @@ describe("Pi workbench RPC driver", () => {
       onClose: expect.any(Function),
     });
     expect(session.remoteSessionId).toBe("pi-native-id");
+    expect(session.remoteSessionIdProvisional).toBeUndefined();
     expect(session.capabilities).toEqual({ image: true, steer: true });
     await session.close();
   });
@@ -89,6 +94,7 @@ describe("Pi workbench RPC driver", () => {
     const fake = fakePi();
     const session = await fake.connection;
     expect(session.remoteSessionId).toBe("pi-native-id");
+    expect(session.remoteSessionIdProvisional).toBe(true);
     expect(openJsonLines).toHaveBeenLastCalledWith("/test/bin/pi", ["--mode", "rpc"], expect.any(Object));
 
     const onSettled = vi.fn();
@@ -122,13 +128,21 @@ describe("Pi workbench RPC driver", () => {
     await session.close();
   });
 
-  it("does not wait for a native run after an extension handles a prompt", async () => {
-    const fake = fakePi();
+  const unwritten = join(tmpdir(), `sancho-unwritten-pi-${randomUUID()}.jsonl`);
+  const existing = fileURLToPath(import.meta.url);
+  it.each([
+    ["fresh and absent", undefined, unwritten, "completed_without_session"],
+    ["fresh and present", undefined, existing, "completed"],
+    ["fresh and unreadable", undefined, join(existing, "unreadable.jsonl"), "completed"],
+    ["fresh with a relative path", undefined, `unwritten-${randomUUID()}.jsonl`, "completed"],
+    ["already bound", "pi-native-id", unwritten, "completed"],
+  ] as const)("settles a handled prompt without waiting for a native run (%s)", async (_case, remoteId, path, result) => {
+    const fake = fakePi(remoteId, "pi-native-id", path);
     const session = await fake.connection;
     const turn = session.send(input);
     await Promise.resolve();
     fake.ack("prompt", { disposition: "handled" });
-    await expect(turn).resolves.toBe("completed");
+    await expect(turn).resolves.toBe(result);
     await session.close();
   });
 

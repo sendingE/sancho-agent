@@ -1,3 +1,6 @@
+import { lstat } from "node:fs/promises";
+import { isAbsolute } from "node:path";
+import { missing } from "../../storage/files.js";
 import {
   ExternalAgentError,
   type ExternalAgentDriver,
@@ -148,6 +151,7 @@ export const piDriver: ExternalAgentDriver = {
     }
 
     let sessionId: string;
+    let sessionFile: string;
     try {
       const state = await request("get_state");
       if (disconnected) throw disconnected;
@@ -158,14 +162,19 @@ export const piDriver: ExternalAgentDriver = {
         throw new ExternalAgentError("Pi opened a different session from the one requested.", "not_started");
       }
       sessionId = state.sessionId;
+      sessionFile = state.sessionFile;
       connected = true;
     } catch (error) {
       await close().catch(() => {});
       throw error;
     }
 
+    let provisional = remoteSessionId === undefined;
     return {
       remoteSessionId: sessionId,
+      // Pi reports a session path before it creates the file. A fresh ID
+      // must only be pinned when Workbench is about to submit a prompt.
+      ...(provisional && { remoteSessionIdProvisional: true }),
       capabilities: { image: true, steer: true },
       async send(input) {
         if (activeTurn) throw new ExternalAgentError("Pi already has an active request.", "not_started");
@@ -193,8 +202,16 @@ export const piDriver: ExternalAgentDriver = {
           let acknowledgement: RpcRecord;
           try {
             acknowledgement = await turn.acceptance;
-            if (acknowledgement.disposition === "handled") return "completed";
+            if (acknowledgement.disposition === "handled") {
+              if (provisional && isAbsolute(sessionFile)) {
+                try { await lstat(sessionFile); }
+                catch (error) { if (missing(error)) return "completed_without_session"; }
+              }
+              provisional = false;
+              return "completed";
+            }
             if (!turn.accepted) throw new ExternalAgentError("Pi did not report whether the prompt was accepted.");
+            provisional = false;
           } catch (error) {
             if (!(error instanceof ExternalAgentError) || error.delivery !== "not_started") {
               // A later unlabelled event could refer to this prompt. Retire the transport before accepting another.
