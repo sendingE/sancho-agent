@@ -348,10 +348,15 @@ export class ExternalBackend {
       };
       if (notice) next.transcript.push(item("notice", notice));
       delete next.active;
+      await this.save(session, next);
+      // Stop can arrive while the terminal record is being written. Preserve
+      // the queue pause even if the tool reported a successful completion.
+      if (session.stopping && session.record.pending.length && !session.record.paused) {
+        await this.save(session, { ...session.record, paused: true });
+      }
       this.clearCancelTimer(session);
       session.stopping = false;
       session.started = false;
-      await this.save(session, next);
       this.publish(session);
     });
   }

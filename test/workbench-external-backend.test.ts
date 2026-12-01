@@ -106,6 +106,43 @@ async function fixture(hooks: {
 }
 
 describe("external workbench backend", () => {
+  it("keeps the queue paused when Stop arrives during the terminal record write", async () => {
+    const test = await fixture();
+    const opened = await test.backend.create({ agent: "agy", cwd: test.cwd });
+    const id = opened.session.id;
+    await test.start(id, "first");
+    const active = await test.waitForSend(0);
+    const runId = (await test.open(id)).state.activeRunId;
+    await test.backend.request(id, "turn/queue", { message: "follow-up" });
+    let release!: () => void;
+    const terminalOnDisk = new Promise<void>(resolve => { release = resolve; });
+    let writing = false;
+    const write = ExternalSessionStore.prototype.write;
+    const spy = vi.spyOn(ExternalSessionStore.prototype, "write").mockImplementation(async function (record) {
+      if (record.id === id && record.phase === "completed" && !record.paused) {
+        writing = true;
+        await terminalOnDisk;
+      }
+      return write.call(this, record);
+    });
+    try {
+      active.finish();
+      await vi.waitFor(() => expect(writing).toBe(true));
+      expect(await test.backend.request(id, "turn/cancel", { runId })).toMatchObject({ cancelled: true });
+      release();
+      await vi.waitFor(async () => {
+        const record = await test.store.read(id);
+        expect(record.phase).toBe("completed");
+        expect(record.paused).toBe(true);
+        expect(record.pending).toHaveLength(1);
+        expect(test.sent).toHaveLength(1);
+      });
+    } finally {
+      release();
+      spy.mockRestore();
+    }
+  });
+
   it("redacts tool labels and output in the committed external transcript", async () => {
     const test = await fixture();
     const opened = await test.backend.create({ agent: "agy", cwd: test.cwd });
