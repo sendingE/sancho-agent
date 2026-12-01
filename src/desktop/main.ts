@@ -5,7 +5,8 @@ import { randomUUID } from "node:crypto";
 import { dirname, isAbsolute, join } from "node:path";
 import { open, realpath, rename, stat, unlink } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, screen, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, screen, shell } from "electron";
+import { AppearanceStore, DesktopAppearance, appearancePreferences, isAppearancePreference, type Appearance, type AppearancePreference, type EffectiveAppearance } from "./appearance.js";
 import { readClipboardForTray, writeClipboardText, writeClipboardPng } from "./clipboard.js";
 import type { ContextClip } from "../context/clip-store.js";
 import { ContextFileDrags, contextExportName } from "./context-file-drag.js";
@@ -98,6 +99,11 @@ const runtime: WorkbenchBackend = new WorkbenchRouter(
 );
 const browserWindows = new Map<string, BrowserWindow>();
 let contextWindow: BrowserWindow | undefined;
+const appearance = new DesktopAppearance(new AppearanceStore(), nativeTheme, publishAppearance);
+const appearanceFill: Record<EffectiveAppearance, string> = {
+  light: "#f6f5f3", dark: "#1a191a", nord: "#2e3440",
+  "tokyo-night": "#171821", mocha: "#181825", gruvbox: "#211f1e",
+};
 let contextDrag: { text: string; payload: unknown } | undefined;
 let contextFileDrags: ContextFileDrags | undefined;
 let contextFileGesture = 0, contextFileAttempt = 0, contextFileMouseDown = false;
@@ -145,6 +151,11 @@ app.whenReady().then(async () => {
     process.stderr.write(`[language] ${formatError(error)}\n`);
     return undefined;
   }) ?? DEFAULT_LANGUAGE);
+  await appearance.initialize().catch((error) => {
+    process.stderr.write(`[appearance] ${formatError(error)}\n`);
+    appearance.systemUpdated();
+  });
+  nativeTheme.on("updated", () => appearance.systemUpdated());
   desktopState = await layoutStore.read(defaultWorkspace);
   if (desktopState.nativeWindows.length > 1) {
     // Keep the complete pre-migration layout before folding native chat windows into tabs.
@@ -187,8 +198,7 @@ app.on("before-quit", (event) => {
   quitting = true;
   if (saveTimer) clearTimeout(saveTimer);
   if (checkpointTimer) clearInterval(checkpointTimer);
-  void saveLayout(true)
-    .catch((error) => process.stderr.write(`[layout] ${formatError(error)}\n`))
+  void Promise.all([appearance.flush(), saveLayout(true).catch(error => process.stderr.write(`[layout] ${formatError(error)}\n`))])
     .finally(() => runtime.stop().finally(() => app.quit()));
 });
 
@@ -209,7 +219,7 @@ function createBrowserWindow(nativeWindow: NativeWindowState): void {
     minWidth: 920,
     minHeight: 640,
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
-    backgroundColor: "#f4f1eb",
+    backgroundColor: appearanceFill[appearance.current.effective],
     show: false,
     webPreferences: {
       preload: join(__dirname, "preload.cjs"),
@@ -259,7 +269,8 @@ function createBrowserWindow(nativeWindow: NativeWindowState): void {
 
 function loadWorkbenchRenderer(window: BrowserWindow, id: string): Promise<void> {
   contextReady.delete(id);
-  return window.loadFile(join(__dirname, "renderer", "index.html"), { query: { sanchoWindowId: id, lang: language } });
+  const { preference, effective } = appearance.current;
+  return window.loadFile(join(__dirname, "renderer", "index.html"), { query: { sanchoWindowId: id, lang: language, appearance: preference, theme: effective } });
 }
 
 function installRendererRecovery(window: BrowserWindow, id: string): void {
@@ -297,7 +308,26 @@ function installRendererRecovery(window: BrowserWindow, id: string): void {
 
 function loadContextRenderer(window: BrowserWindow): Promise<void> {
   window.setTitle(t("Sancho Context Tray", "Sancho 暂存区"));
-  return window.loadFile(join(__dirname, "renderer", "context-tray.html"), { query: { lang: language } });
+  const { preference, effective } = appearance.current;
+  return window.loadFile(join(__dirname, "renderer", "context-tray.html"), { query: { lang: language, appearance: preference, theme: effective } });
+}
+
+function publishAppearance(value: Appearance): void {
+  for (const window of [...browserWindows.values(), contextWindow]) {
+    if (window && !window.isDestroyed()) window.setBackgroundColor(appearanceFill[value.effective]);
+  }
+  broadcastRuntimeNotification({ jsonrpc: "2.0", method: "desktop/appearance", params: value });
+  if (desktopState && !quitting) installWorkbenchMenu();
+}
+
+function chooseAppearance(preference: AppearancePreference): void {
+  if (quitting) return;
+  // A native radio selects the clicked item before its callback. Restore the
+  // saved selection until the preference write has succeeded.
+  installWorkbenchMenu();
+  void appearance.set(preference).catch(error => {
+    if (!quitting) dialog.showErrorBox(t("Could not change the appearance", "无法切换界面外观"), formatError(error));
+  });
 }
 
 async function prepareLanguageChange(id: string): Promise<void> {
@@ -438,6 +468,11 @@ function installWorkbenchMenu(): void {
     if (contextReady.has(native.id)) browserWindows.get(native.id)?.webContents.send("sancho:notification", message);
     else pendingContext.set(native.id, [...pendingContext.get(native.id) ?? [], message]);
   };
+  const appearanceLabels: Record<AppearancePreference, string> = {
+    system: t("System", "跟随系统"), light: t("Light", "浅色"), dark: t("Dark", "深色"),
+    nord: t("Nord", "Nord 极地"), "tokyo-night": t("Tokyo Night", "Tokyo Night 东京夜色"),
+    mocha: "Catppuccin Mocha", gruvbox: t("Gruvbox", "Gruvbox 深色"),
+  };
   const menu = Menu.buildFromTemplate([
     ...(process.platform === "darwin" ? [{ role: "appMenu" as const, label: "Sancho" }] : []),
     { label: t("File", "文件"), submenu: [
@@ -454,6 +489,11 @@ function installWorkbenchMenu(): void {
     ] },
     { role: "editMenu", label: t("Edit", "编辑") },
     { label: t("View", "视图"), submenu: [
+      { id: "appearance", label: t("Appearance", "外观"), submenu: appearancePreferences.map(preference => ({
+        id: `appearance-${preference}`, type: "radio" as const, label: appearanceLabels[preference],
+        checked: appearance.current.preference === preference, click: () => chooseAppearance(preference),
+      })) },
+      { type: "separator" },
       { label: t("Split Left and Right", "左右分屏"), accelerator: "CmdOrCtrl+\\", click: () => command("split_pane", { direction: "columns" }) },
       { label: t("Split Top and Bottom", "上下分屏"), click: () => command("split_pane", { direction: "rows" }) },
       { label: t("Zoom or Restore Pane", "放大 / 还原分屏"), click: () => command("zoom_pane") },
@@ -507,6 +547,13 @@ function installIpcHandlers(): void {
     if (typeof command !== "string") throw new Error(t("Invalid desktop command.", "无效的桌面命令。"));
     const contextSender = event.sender === contextWindow?.webContents;
     if (!contextSender) nativeWindowIdFor(event.sender);
+    if (command === "appearance_get") return appearance.current;
+    if (command === "appearance_set") {
+      const { preference } = objectParams(params);
+      if (!isAppearancePreference(preference)) throw new Error(t("Choose an available appearance.", "请选择可用的界面外观。"));
+      if (quitting) throw new Error(t("Workbench is shutting down.", "工作台正在退出。"));
+      return appearance.set(preference);
+    }
     if (command === "context_show") { openContextWindow(); return { ok: true }; }
     if (command === "context_hide" && contextSender) { contextWindow?.close(); return { ok: true }; }
     if (command === "context_paste" && contextSender) {
@@ -1164,7 +1211,7 @@ function broadcastRuntimeNotification(message: JsonRpcNotification): void {
   for (const window of browserWindows.values()) {
     if (!window.isDestroyed()) window.webContents.send("sancho:notification", message);
   }
-  if (contextWindow && !contextWindow.isDestroyed() && ["context/changed", "runtime/disconnected"].includes(message.method)) contextWindow.webContents.send("sancho:notification", message);
+  if (contextWindow && !contextWindow.isDestroyed() && ["context/changed", "runtime/disconnected", "desktop/appearance"].includes(message.method)) contextWindow.webContents.send("sancho:notification", message);
 }
 
 function openContextWindow(): void {
@@ -1179,7 +1226,7 @@ function openContextWindow(): void {
   contextWindow = new BrowserWindow({ width, height, minWidth: 300, minHeight: 350,
     x: Math.max(area.x, Math.min(saved?.x ?? area.x + area.width - width - 24, area.x + area.width - width)),
     y: Math.max(area.y, Math.min(saved?.y ?? area.y + 90, area.y + area.height - height)),
-    titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default", backgroundColor: "#f7f5f1", show: false, alwaysOnTop: state.contextTray.pinned === true,
+    titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default", backgroundColor: appearanceFill[appearance.current.effective], show: false, alwaysOnTop: state.contextTray.pinned === true,
     webPreferences: { preload: join(__dirname, "context-preload.cjs"), contextIsolation: true, nodeIntegration: false, sandbox: true } });
   const window = contextWindow;
   const cancelFileGesture = () => { contextFileMouseDown = false; ++contextFileGesture; };

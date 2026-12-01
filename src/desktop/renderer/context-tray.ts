@@ -1,10 +1,12 @@
 import { localizeDocument, t } from "../i18n.js";
+import { watchAppearance } from "./appearance.js";
 import type { ContextClip } from "../../context/clip-store.js";
 import { contextNotice, contextError, writeContextFileDrag, readContextDrag, saveContextPayload, importContextImage } from "./context.js";
 import { openImageViewer } from "./image-viewer.js";
 import { showMenu, setDialogErrorHandler } from "./workbench-menu.js";
 
 localizeDocument();
+watchAppearance(window.sancho);
 
 const list = document.getElementById("context-clips")!;
 const status = document.getElementById("context-status")!;
