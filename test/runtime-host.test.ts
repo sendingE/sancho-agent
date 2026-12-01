@@ -9,6 +9,7 @@ import type { ProviderRequest, ProviderTurn, ToolCall } from "../src/core/types.
 import type { ModelCatalog } from "../src/providers/model-catalog-store.js";
 import { RuntimeHost, type RuntimeHostProvider } from "../src/runtime-host/host.js";
 import { FileEventJournal } from "../src/runtime/event-journal.js";
+import type { AgentJournalEventType } from "../src/runtime/types.js";
 import { MxcExecutor } from "../src/sandbox/mxc-executor.js";
 import { JsonRpcError, errorResponse, parseJsonRpcLine } from "../src/runtime-host/protocol.js";
 
@@ -36,6 +37,52 @@ describe("stdio JSON-RPC protocol", () => {
 });
 
 describe("RuntimeHost", { timeout: 15_000 }, () => {
+  it("reopens legacy and current input with intact tool results and shows unresolved recovery once", async () => {
+    const root = await mkdtemp(join(tmpdir(), "sancho-host-recovery-"));
+    temporaryDirectories.push(root);
+    const cwd = await realpath(root);
+    const home = join(cwd, "state"), workspace = join(cwd, "workspace");
+    await mkdir(workspace);
+    const sessionId = "restart-projection";
+    const journalDirectory = join(home, "sessions");
+    const journal = new FileEventJournal({ sessionId, directory: journalDirectory });
+    const write = (type: AgentJournalEventType, id: string, details: Record<string, unknown>) => journal.append({
+      version: 1, id, sessionId, type, timestamp: new Date().toISOString(), details,
+    });
+    const done = toolTurn("read_file", { path: "complete.txt" });
+    const interrupted = writeTurn("unknown.txt");
+    await write("session_started", "session", { cwd: workspace });
+    await write("user_message", "legacy", { message: "legacy prompt" });
+    await write("assistant_turn", "previous-assistant", { ...done });
+    await write("tool_batch_planned", "previous-plan", { calls: done.toolCalls });
+    await write("tool_execution_completed", "result", { callId: done.toolCalls[0]!.callId, ok: true, result: { ok: true, output: "persisted output" } });
+    await write("context_compacted", "compaction", { input: [{ role: "developer", content: [{ type: "input_text", text: "fixture summary" }] }],
+      summary: { text: "fixture summary" }, removedItems: 3 });
+    const admitted = { version: 1, id: "new-input", sessionId, targetRunId: null, delivery: "follow_up", text: "current prompt",
+      admittedSeq: 1, status: "admitted", createdAt: new Date().toISOString() };
+    await write("input_admitted", "input", { input: admitted });
+    await write("run_started", "run", { runId: "active-run", inputId: admitted.id, message: admitted.text });
+    await write("assistant_turn", "current-assistant", { ...interrupted });
+    await write("tool_batch_planned", "current-plan", { calls: interrupted.toolCalls });
+    await write("tool_execution_started", "started", { callId: interrupted.toolCalls[0]!.callId });
+    const respond = vi.spyOn(ScriptedRuntimeProvider.prototype, "respond");
+    for (let boot = 0; boot < 3; boot++) {
+      const host = new RuntimeHost({ homeDirectory: home, defaultWorkspace: workspace, emit: () => {},
+        providerFactory: () => new ScriptedRuntimeProvider([]) });
+      try {
+        const open = asObject(await host.request("session/open", { sessionId }));
+        const items = (open.transcript as Array<Record<string, unknown>>);
+        expect(items.filter(item => item.kind === "user").map(item => item.text)).toEqual(["legacy prompt", "current prompt"]);
+        expect(items).toContainEqual(expect.objectContaining({ kind: "tool", ok: true, text: "persisted output" }));
+        expect(asObject(open.state).contextSummary).toBe("fixture summary");
+        expect(items.filter(item => item.kind === "notice" && String(item.englishText).includes("not fully recorded"))).toHaveLength(1);
+        expect(respond).not.toHaveBeenCalled();
+      } finally { await host.shutdown(); }
+    }
+    expect((await journal.read()).filter(record => record.type === "session_recovered")).toHaveLength(1);
+    await expect(readFile(join(workspace, "unknown.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it.skipIf(process.platform !== "darwin")("switches a session preset without granting workspace trust or carrying it across restart", async () => {
     const fixture = await createFixture([
       writeTurn("first.txt"), toolTurn("run_command", { command: "printf switched > switched.txt" }), finalTurn("First"),
