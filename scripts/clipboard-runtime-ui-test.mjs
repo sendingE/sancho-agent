@@ -18,7 +18,13 @@ const root = await mkdtemp(join(tmpdir(), "sancho-native-clipboard-"));
 process.on("exit", () => rmSync(root, { recursive: true, force: true }));
 process.env.SANCHO_HOME = join(root, "home"); app.setPath("userData", join(root, "electron"));
 const deadline = setTimeout(() => { console.error("native clipboard acceptance timed out"); app.exit(1); }, 120_000); deadline.unref();
-const until = async condition => { for (let n = 0; n < 240; n++) { if (await condition()) return; await new Promise(done => setTimeout(done, 25)); } throw new Error("Native clipboard condition was not reached"); };
+const until = async (condition, description) => {
+  for (let n = 0; n < 240; n++) {
+    if (await condition()) return;
+    await new Promise(done => setTimeout(done, 25));
+  }
+  throw new Error(`Timed out waiting for ${description}`);
+};
 async function main() {
   const { RuntimeHost } = await load("runtime-host/host.js");
   const { DesktopLayoutStore } = await load("desktop/layout-store.js");
@@ -33,7 +39,8 @@ async function main() {
     } }),
   });
   const { session } = await host.request("session/create", { cwd });
-  await host.request("turn/start", { sessionId: session.id, message: "Clipboard fixture prompt" }); await until(() => done);
+  await host.request("turn/start", { sessionId: session.id, message: "Clipboard fixture prompt" });
+  await until(() => done, "the fixture response");
   const original = await sharp({ create: { width: 28, height: 19, channels: 4, background: { r: 28, g: 100, b: 202, alpha: 1 } } }).png().toBuffer();
   const jpeg = await sharp(original).jpeg().withExif({ IFD0: { ImageDescription: "Synthetic original" } }).toBuffer();
   const saved = await host.request("context/save", { kind: "image", title: "synthetic-original.jpg", base64: jpeg.toString("base64"), mimeType: "image/jpeg" });
@@ -49,11 +56,16 @@ async function main() {
     return method === "initialize" ? { ...result, auth: { loggedIn: true, email: "fixture@example.invalid" } } : result;
   } : listener);
   await load("desktop/main.js");
-  await until(() => BrowserWindow.getAllWindows().length === 2);
-  const tray = BrowserWindow.getAllWindows().find(window => window.webContents.getURL().includes("context-tray.html"));
-  const workspace = BrowserWindow.getAllWindows().find(window => window !== tray);
+  let workspace, tray;
+  await until(() => {
+    const windows = BrowserWindow.getAllWindows();
+    workspace = windows.find(window => window.webContents.getURL().includes("/renderer/index.html"));
+    tray = windows.find(window => window.webContents.getURL().includes("/renderer/context-tray.html"));
+    return Boolean(workspace && tray);
+  }, "the workbench and Context Tray windows to navigate");
   const js = code => workspace.webContents.executeJavaScript(code), tj = code => tray.webContents.executeJavaScript(code);
-  await until(() => js("!!document.querySelector('.pane-prompt')").catch(() => false));
+  await until(() => js("!!window.sancho?.copyText && !!document.querySelector('.pane-prompt')").catch(() => false), "the workbench composer");
+  await until(() => tj("!!window.sancho?.desktopCommand && !!document.querySelector('#context-clips')").catch(() => false), "the Context Tray");
   const checks = [];
   const text = "  Synthetic text\n中文 🐕\n";
   await js(`window.sancho.copyText(${JSON.stringify(text)})`);
@@ -78,12 +90,12 @@ async function main() {
   assert.deepEqual(await readFile(join(process.env.SANCHO_HOME, "context-tray/assets", saved.image.assetId + ".bin")), jpeg);
   checks.push("image copy uses native PNG clipboard while original JPEG bytes/metadata stay intact");
   await js("document.querySelector('.pane-prompt').focus()"); workspace.show(); workspace.focus();
-  await until(() => workspace.isFocused());
-  await until(() => js("document.querySelector('.message.assistant .message-content')?.textContent.includes('Clipboard fixture response')"));
+  await until(() => workspace.isFocused(), "the workbench to gain focus");
+  await until(() => js("document.querySelector('.message.assistant .message-content')?.textContent.includes('Clipboard fixture response')"), "the fixture transcript");
   const key = async (keyCode, modifiers = []) => { workspace.webContents.sendInputEvent({ type: "keyDown", keyCode, modifiers }); workspace.webContents.sendInputEvent({ type: "keyUp", keyCode, modifiers }); await new Promise(done => setTimeout(done, 40)); };
-  await key("b", ["control"]); await key("["); await until(() => js("!!document.querySelector('.copy-surface')"));
+  await key("b", ["control"]); await key("["); await until(() => js("!!document.querySelector('.copy-surface')"), "copy mode to open");
   await key("g"); const line = await js("document.querySelector('.copy-text-line[data-row=\"0\"]').textContent");
-  await key("V", ["shift"]); await key("Enter"); await until(() => js("!document.querySelector('.copy-surface')"));
+  await key("V", ["shift"]); await key("Enter"); await until(() => js("!document.querySelector('.copy-surface')"), "copy mode to close");
   const copied = await clipboard.readText(); assert.equal(copied.trimEnd(), line.trimEnd());
   assert.ok((await js("window.sancho.desktopCommand('buffer_list')")).some(item => item.text === copied));
   assert.equal(await js("document.querySelector('.pane-prompt').value"), "Preserve this draft; do not send.");
