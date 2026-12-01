@@ -14,6 +14,7 @@ import type { JsonRpcNotification } from "../runtime-host/protocol.js";
 import { workbenchRequestTimeoutMs, type WorkbenchBackend } from "../workbench/backend.js";
 import { SanchoBackend } from "../workbench/sancho-backend.js";
 import { WorkbenchRouter } from "../workbench/router.js";
+import { agyDriver } from "../workbench/drivers/agy.js";
 import { codexDriver } from "../workbench/drivers/codex.js";
 import { teamPaneRequestMethod, teamPaneResultMethod } from "../runtime-host/team-pane-bridge.js";
 import {
@@ -92,7 +93,7 @@ const runtimeMethods = new Set([
 ]);
 
 const runtime: WorkbenchBackend = new WorkbenchRouter(
-  new SanchoBackend(join(__dirname, "..", "runtime-host", "main.js")), resolveSanchoHome(), { codex: codexDriver },
+  new SanchoBackend(join(__dirname, "..", "runtime-host", "main.js")), resolveSanchoHome(), { codex: codexDriver, agy: agyDriver },
 );
 const browserWindows = new Map<string, BrowserWindow>();
 let contextWindow: BrowserWindow | undefined;
