@@ -10,6 +10,7 @@ import { SessionController } from "../src/runtime/session-controller.js";
 import { ProviderError } from "../src/runtime/provider-error.js";
 import { SessionPermissionPolicy } from "../src/security/session-permission-policy.js";
 import { BuiltinTools } from "../src/tools/builtin-tools.js";
+import { MxcExecutor } from "../src/sandbox/mxc-executor.js";
 
 const summary = "## Goal\nCheck project.\n## Constraints & Preferences\nNo deploy.\n## Progress\n### Done\nRead.\n### In Progress\nCheck.\n### Blocked\nNone.\n## Key Decisions\nKeep API.\n## Next Steps\nTest.\n## Critical Context\nsrc/app.ts";
 const answer = (text = "done"): ProviderTurn => ({ status: "completed", text, toolCalls: [],
@@ -80,9 +81,13 @@ describe("cancellation receipts", () => {
     const { loop, journal, provider } = await setup(); const entered = gate(), release = gate();
     provider.handler = async () => { entered.resolve(); await release.promise; return answer(); };
     const running = loop.run("hello").catch(e => e); await entered.promise;
+    const revokeLeases = vi.spyOn(MxcExecutor.prototype, "revokeProcessLeases");
     let disposed = false; const disposing = loop.dispose().then(() => { disposed = true; });
-    await vi.waitFor(async () => expect((await logs(journal))[0]?.details.source).toBe("session_disposed"));
-    expect(disposed).toBe(false); release.resolve(); await running; await disposing;
+    try {
+      await vi.waitFor(async () => expect((await logs(journal))[0]?.details.source).toBe("session_disposed"));
+      expect(revokeLeases).toHaveBeenCalledTimes(1);
+      expect(disposed).toBe(false);
+    } finally { release.resolve(); await running; await disposing; }
     expect((await logs(journal))[1]!.details.outcome).toBe("execution_exited");
   });
 
@@ -122,6 +127,49 @@ describe("cancellation receipts", () => {
       ["cancellation_requested", "queued_input"], ["cancellation_settled", "queued_item_cancelled"],
     ]);
     expect(loop.pendingInputs()).toEqual([]); await loop.dispose();
+  });
+
+  it("a queue resume already writing its intent cannot start queued work after a later stop", async () => {
+    const { loop, journal, provider } = await setup();
+    const queued = await loop.enqueue("old callback");
+    expect(loop.cancel()).toBe(true);
+    await loop.observeRequestedStop();
+    const entered = gate(), release = gate();
+    const append = journal.append.bind(journal);
+    journal.append = async record => {
+      if (record.type === "queue_resumed") { entered.resolve(); await release.promise; }
+      return append(record);
+    };
+    const calls = vi.spyOn(provider, "respond");
+    const resuming = loop.resumeQueue();
+    const rejected = expect(resuming).rejects.toMatchObject({ name: "AbortError" });
+    await entered.promise;
+    expect(loop.cancel()).toBe(true);
+    release.resolve(); await rejected;
+    await expect(loop.observeRequestedStop()).resolves.toMatchObject({ outcome: "settled" });
+    expect(loop.state().queuePaused).toBe(true);
+    expect(loop.pendingInputs().map(input => input.id)).toEqual([queued.messageId]);
+    expect(calls).not.toHaveBeenCalled();
+    await loop.cancelPendingInput(queued.messageId);
+    await expect(loop.run("new user action")).resolves.toMatchObject({ text: "done" });
+    expect(calls).toHaveBeenCalledTimes(1);
+    await loop.dispose();
+  });
+
+  it("a stop observation times out without replacing or escalating the captured execution", async () => {
+    const { loop, journal, provider } = await setup(); const entered = gate(), release = gate();
+    provider.handler = async () => { entered.resolve(); await release.promise; return answer(); };
+    const running = loop.run("fixture").catch(error => error);
+    await entered.promise;
+    expect(loop.cancel()).toBe(true);
+    await expect(loop.observeRequestedStop(2)).resolves.toEqual({ outcome: "unconfirmed", pendingProcessIds: [] });
+    expect(loop.isRunning).toBe(true);
+    expect((await logs(journal)).map(record => record.type)).toEqual(["cancellation_requested"]);
+    const settlement = loop.observeRequestedStop();
+    release.resolve(); await running;
+    await expect(settlement).resolves.toEqual({ outcome: "settled", pendingProcessIds: [] });
+    expect((await logs(journal)).map(record => record.type)).toEqual(["cancellation_requested", "cancellation_settled"]);
+    await loop.dispose();
   });
 
   it("rejects cancellation of nonexistent input without a false receipt", async () => {

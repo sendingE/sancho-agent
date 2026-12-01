@@ -70,7 +70,10 @@ describe("S01 desktop /stop", () => {
     await h.submit("/stop", ["unused-attachment"], ["unused-attachment"]);
     expect(h.request).toHaveBeenCalledExactlyOnceWith("session/processes/stop_background", { sessionId: "origin-session" });
     expect(h.pane.opened).toEqual(before);
-    expect(h.contextNotice).toHaveBeenCalledExactlyOnceWith("Stopped 2 background processes. The current conversation will continue.");
+    expect(h.contextNotice.mock.calls).toEqual([
+      ["Checking this session's background processes…"],
+      ["Stopped 2 background processes. The current conversation will continue."],
+    ]);
   });
 
   it("works after logout without requesting login or sending attachments to a model", async () => {
@@ -83,7 +86,10 @@ describe("S01 desktop /stop", () => {
   it("reports an empty registry without claiming a turn was stopped", async () => {
     const h = harness(); h.request.mockResolvedValueOnce({ stopped: 0 });
     await h.submit("/stop");
-    expect(h.contextNotice).toHaveBeenCalledExactlyOnceWith("This session has no registered background processes to stop.");
+    expect(h.contextNotice.mock.calls).toEqual([
+      ["Checking this session's background processes…"],
+      ["This session has no registered background processes to stop."],
+    ]);
   });
 
   it("rejects arguments locally, even when logged out", async () => {
@@ -115,10 +121,11 @@ describe("S01 desktop /stop", () => {
     let reject!: (error: Error) => void;
     h.request.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));
     const accepted = vi.fn(), task = h.submit("/stop").then(accepted);
-    expect(accepted).not.toHaveBeenCalled(); expect(h.contextNotice).not.toHaveBeenCalled();
+    expect(accepted).not.toHaveBeenCalled();
+    expect(h.contextNotice).toHaveBeenCalledExactlyOnceWith("Checking this session's background processes…");
     reject(failure); await expect(task).rejects.toBe(failure);
     expect(accepted).not.toHaveBeenCalled(); expect(h.showError).toHaveBeenCalledExactlyOnceWith(failure);
-    expect(h.contextNotice).not.toHaveBeenCalled();
+    expect(h.contextNotice).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the existing stop button on turn/cancel", async () => {
