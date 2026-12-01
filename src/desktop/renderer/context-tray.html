@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title data-zh="Sancho 暂存区">Sancho Context Tray</title><link rel="stylesheet" href="./context.css"></head>
+<body class="context-tray-page">
+  <header class="context-native-title">Sancho</header>
+  <div class="context-tray-heading">
+    <div><h1 data-zh="暂存区">Context Tray</h1><p data-zh="所有会话共用">Shared across sessions</p></div>
+    <div>
+      <button id="context-pin" type="button" aria-pressed="false" data-zh="置顶">Pin Window</button>
+      <button id="context-paste" type="button" title="Save text or images from the clipboard · ⌘V" data-zh-title="保存剪贴板中的文字或图片 · ⌘V" data-zh="粘贴">Paste</button>
+      <button id="import-images" type="button" data-zh="＋ 图片">＋ Image</button>
+    </div>
+  </div>
+  <div class="context-search-row">
+    <input id="context-search" type="search" placeholder="Search title, text, or source" data-zh-placeholder="搜索标题、原文或来源" aria-label="Search items" data-zh-aria-label="搜索资料">
+    <select id="context-filter" aria-label="Item type" data-zh-aria-label="资料类型"><option value="all" data-zh="全部">All</option><option value="text" data-zh="文字">Text</option><option value="image" data-zh="图片">Images</option><option value="removed" data-zh="已移除">Removed</option></select>
+  </div>
+  <div class="context-library-tools"><div id="context-status" role="status" aria-live="polite"></div><button id="context-undo" type="button" disabled hidden data-zh="撤销移除">Undo Removal</button></div>
+  <main id="context-clips" aria-label="Saved items" data-zh-aria-label="已保存资料"></main>
+  <section id="context-drop-zone" aria-label="Drop text or images to save" data-zh-aria-label="拖入文字或图片保存"><span>＋</span><strong data-zh="把重要内容放在这里">Save useful items here</strong><p data-zh="选中文字或图片，拖入保存">Drag selected text or images here.</p></section>
+  <footer class="context-tray-footer" data-zh="保存在本机 · 关闭窗口保留资料">Saved locally · Items stay when you close this window</footer>
+  <input id="image-picker" type="file" accept="image/*" multiple hidden>
+  <dialog id="context-rename" aria-label="Rename item" data-zh-aria-label="重命名资料"><form id="context-rename-form"><label for="context-name" data-zh="资料名称">Item name</label><input id="context-name" required autocomplete="off"><div><button id="context-rename-cancel" type="button" data-zh="取消">Cancel</button><button type="submit" data-zh="保存">Save</button></div></form></dialog>
+  <script type="module" src="./context-tray.js"></script>
+</body></html>

@@ -1,0 +1,199 @@
+{
+  "upstreamLock": {
+    "url": "https://raw.githubusercontent.com/mitmproxy/mitmproxy/v12.3.1/uv.lock",
+    "sha256": "8e7821505a0566195ec9c7a3b95f6b9e978fd49faa2d17c0821fa0cee4372eb4"
+  },
+  "scope": "Supplemental fixed upstream notices for mitmproxy and its Rust/native bindings. Exact installed-package notices and CPython license are collected by the packager; Rust locks are a conservative notice superset, not a binary SBOM.",
+  "components": [
+    {
+      "name": "mitmproxy-macos",
+      "version": "0.12.15",
+      "source": "https://files.pythonhosted.org/packages/63/98/ce0d7feb45bacd086ac387d97b6b7725b5b5a0edf84283fbeebdd3da85e6/mitmproxy_macos-0.12.15-py3-none-any.whl",
+      "sha256": "ed5693f89b0cbd1d2a8c5a31baed2bd7a74b0aad68672e08444c1868c38f49f8",
+      "files": [
+        {
+          "path": "mitmproxy-macos-0.12.15/0-LICENSE",
+          "upstreamPath": "LICENSE",
+          "sha256": "fb21d4527ce8b8bb01ece568a4b446cb3b547ae61e24764adb2be9a3d18bb5c7"
+        }
+      ],
+      "licenseSource": "https://raw.githubusercontent.com/mitmproxy/mitmproxy-rs/v0.12.15/LICENSE"
+    },
+    {
+      "name": "mitmproxy-rs",
+      "version": "0.12.15",
+      "source": "https://files.pythonhosted.org/packages/0e/ac/8e208fd35bf9d7349506ceb7aca84ee892bc298bebc567703fada8f5d558/mitmproxy_rs-0.12.15-cp312-abi3-macosx_10_12_x86_64.macosx_11_0_arm64.macosx_10_12_universal2.whl",
+      "sha256": "071ac37c407b70caec118ec9e6cb110e7d6b53c5aafcba48d23f74696ae9ae6c",
+      "files": [
+        {
+          "path": "mitmproxy-rs-0.12.15/0-LICENSE",
+          "upstreamPath": "LICENSE",
+          "sha256": "fb21d4527ce8b8bb01ece568a4b446cb3b547ae61e24764adb2be9a3d18bb5c7"
+        }
+      ],
+      "licenseSource": "https://raw.githubusercontent.com/mitmproxy/mitmproxy-rs/v0.12.15/LICENSE"
+    },
+    {
+      "name": "mitmproxy",
+      "version": "12.3.1",
+      "source": "https://raw.githubusercontent.com/mitmproxy/mitmproxy/v12.3.1/LICENSE",
+      "sha256": "cc4ab04ed7180af6c0ede7147f9ec2aa05212c088d7b3c8e38bbffe91c9c8f82",
+      "files": [
+        {
+          "path": "mitmproxy-12.3.1/LICENSE.txt",
+          "upstreamPath": "LICENSE",
+          "sha256": "cc4ab04ed7180af6c0ede7147f9ec2aa05212c088d7b3c8e38bbffe91c9c8f82"
+        }
+      ]
+    },
+    {
+      "name": "openssl",
+      "version": "4.0.3",
+      "source": "https://raw.githubusercontent.com/openssl/openssl/openssl-4.0.3/LICENSE.txt",
+      "sha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a",
+      "files": [
+        {
+          "path": "openssl-4.0.3/LICENSE.txt",
+          "upstreamPath": "LICENSE.txt",
+          "sha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a"
+        }
+      ]
+    }
+  ],
+  "correspondingSources": [
+    {
+      "name": "urwid",
+      "version": "4.0.13",
+      "filename": "urwid-4.0.13.tar.gz",
+      "url": "https://files.pythonhosted.org/packages/ee/cc/0296b98c284d0b9c375e068bfcc6693c0a8b36e3ad7ce507ce7b3a8d2448/urwid-4.0.13.tar.gz",
+      "sha256": "23afb15197b9e3b656b8c55bb3e18d50463c34db1982ec81ef5034525bea6c76"
+    },
+    {
+      "name": "publicsuffix2",
+      "version": "2.20191221",
+      "filename": "publicsuffix2-2.20191221.tar.gz",
+      "url": "https://files.pythonhosted.org/packages/5a/04/1759906c4c5b67b2903f546de234a824d4028ef24eb0b1122daa43376c20/publicsuffix2-2.20191221.tar.gz",
+      "sha256": "00f8cc31aa8d0d5592a5ced19cccba7de428ebca985db26ac852d920ddd6fe7b"
+    },
+    {
+      "name": "certifi",
+      "version": "2026.10.23",
+      "filename": "certifi-2026.10.23.tar.gz",
+      "url": "https://files.pythonhosted.org/packages/fd/11/b524cbd9bbdaca58608e4cf4053fd463417549e1959fa8d3aa18319f9555/certifi-2026.10.23.tar.gz",
+      "sha256": "a9895e6e2758b371e0545e321a3a8fd1fcfd9829ada8824a936dfb16aaaf36cd"
+    },
+    {
+      "name": "ldap3",
+      "version": "2.9.1",
+      "filename": "ldap3-2.9.1.tar.gz",
+      "url": "https://files.pythonhosted.org/packages/43/ac/96bd5464e3edbc61595d0d69989f5d9969ae411866427b2500a8e5b812c0/ldap3-2.9.1.tar.gz",
+      "sha256": "f3e7fc4718e3f09dda568b57100095e0ce58633bcabbed8667ce3f8fbaa4229f"
+    }
+  ],
+  "extraFiles": [
+    {
+      "path": "rust-notices.txt",
+      "sha256": "32d12016dc844f719e837d58ee30df1425442d19a587aa81d3b8e3c17be2c571"
+    },
+    {
+      "path": "rust-inventory.json",
+      "sha256": "df82023aadd208172efbc27076590d9af7b09ce63ca35e2095a124c561362415"
+    },
+    {
+      "path": "mitmproxy-rs-Cargo.lock",
+      "sha256": "c7f10ae182c9122afaa9231962bb17de14320d5be4995d7d6eea82457a436bb5"
+    },
+    {
+      "path": "cryptography-Cargo.lock",
+      "sha256": "98778208027ce05bfff0db88c290f28355eb20e685f0c728775359fb91a1a4c4"
+    },
+    {
+      "path": "bcrypt-Cargo.lock",
+      "sha256": "7ed23731480a808f74530c070c2a5a6d3e06a22be1de4ff8a29d3b5c784c34dc"
+    },
+    {
+      "path": "python-standalone-notices/LICENSE.bdb.txt",
+      "sha256": "3bdff06e69991c94664f2ef5c5f8096f60b7dbec071756ea6cc26b445e06ec5b"
+    },
+    {
+      "path": "python-standalone-notices/LICENSE.bzip2.txt",
+      "sha256": "1f38bbc7caacafd65169276d759c0d88c991b753b643ce35d0e45ea1971dd441"
+    },
+    {
+      "path": "python-standalone-notices/LICENSE.cpython.txt",
+      "sha256": "86e61415828a8b5b06ec8d024e6f086ce155a8b85fd0c419c0ba4dc004e74fdd"
+    },
+    {
+      "path": "python-standalone-notices/LICENSE.expat.txt",
+      "sha256": "122f2c27000472a201d337b9b31f7eb2b52d091b02857061a8880371612d9534"
+    },
+    {
+      "path": "python-standalone-notices/LICENSE.libX11.txt",
+      "sha256": "2daec087a88e7c9b8082557cdeebad5bbb8155a4137472f0b22e269cd99d0c1e"
+    },
+    {
+      "path": "python-standalone-notices/LICENSE.libXau.txt",
+      "sha256": "56abe29bb1d9806a9e04fa9f80fed2c0f18027594df3f098148d814aef6bddfa"
+    },
+    {
+      "path": "python-standalone-notices/LICENSE.libedit.txt",
+      "sha256": "29cea33c32bbc9785142386377915612a2fa786482c46843383384aded2e09b1"
+    },
+    {
+      "path": "python-standalone-notices/LICENSE.libffi.txt",
+      "sha256": "deaf3a42effb551a5b140fa9afefed183a27f1341c6d1bf430d106a5e6931fc0"
+    },
+    {
+      "path": "python-standalone-notices/LICENSE.liblzma.txt",
+      "sha256": "9a4062de0a2c388a98cf35a35d348b62fa97c838a71c3c28ee1a2d7d0a565b02"
+    },
+    {
+      "path": "python-standalone-notices/LICENSE.libuuid.txt",
+      "sha256": "122ee1f7e258f2c3c0e538a75c037684f420454bf3850ddc74ce750bbf5fe86b"
+    },
+    {
+      "path": "python-standalone-notices/LICENSE.libxcb.txt",
+      "sha256": "c5ffbfeaa501071ceeb97b7de2c0d703fdaa35de01c0fb6cbac1c28453a3e9fd"
+    },
+    {
+      "path": "python-standalone-notices/LICENSE.mpdecimal.txt",
+      "sha256": "669512af7219f58be03a398766d7c9da11a3b3df9d3f05cb74c5ceca25c8da3b"
+    },
+    {
+      "path": "python-standalone-notices/LICENSE.ncurses.txt",
+      "sha256": "87a4c4442337b8968ef956031c406b74f9cb7149b7ba87311bdaba534816201c"
+    },
+    {
+      "path": "python-standalone-notices/LICENSE.openssl-3.txt",
+      "sha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a"
+    },
+    {
+      "path": "python-standalone-notices/LICENSE.sqlite.txt",
+      "sha256": "38bef3d28b24f145ea293bd3b6eb4b20396982abc8303128fb493986ea5bc719"
+    },
+    {
+      "path": "python-standalone-notices/LICENSE.tcl.txt",
+      "sha256": "c0a69a2bfd757361ec7e6143973b103c90409316b49e9c88db26ad6388e79f16"
+    },
+    {
+      "path": "python-standalone-notices/LICENSE.tix.txt",
+      "sha256": "3ac5cdd0bef6c43ce34c6a7ced452081d9e5a0bf94082b9f9147d23ec9e214f5"
+    },
+    {
+      "path": "python-standalone-notices/LICENSE.zlib-ng.txt",
+      "sha256": "6c9f0d975b41afaa34d22f55bb8986ce69e5cb7ad327cb2b28820cd425edf5ee"
+    },
+    {
+      "path": "python-standalone-notices/LICENSE.zlib.txt",
+      "sha256": "e32ff4e00d9d94930537635291da39e7e612703334bf6fde8c7f1686fe8a45a2"
+    },
+    {
+      "path": "python-standalone-notices/LICENSE.zstd.txt",
+      "sha256": "7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8"
+    },
+    {
+      "path": "python-standalone-notices/provenance.json",
+      "sha256": "5178e4a8474e11cfbaded75a0712f202a3aaea91e243b0497f2e76f7cfa3075a"
+    }
+  ]
+}

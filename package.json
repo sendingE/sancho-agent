@@ -1,0 +1,145 @@
+{
+  "name": "sancho-agent",
+  "version": "0.9.12",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sendingE/sancho-agent.git"
+  },
+  "description": "A local AI agent runtime and macOS workbench with multiple model connections.",
+  "author": "Sancho Contributors",
+  "packageManager": "pnpm@10.30.3",
+  "type": "module",
+  "main": "dist/desktop/main.js",
+  "bin": {
+    "sancho": "dist/cli.js",
+    "sancho-runtime-host": "dist/runtime-host/main.js"
+  },
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "assets/brand",
+    "README.md",
+    "LICENSE",
+    "assets/licenses"
+  ],
+  "scripts": {
+    "repo:audit": "node scripts/repository-audit.mjs",
+    "repo:verify-source": "node scripts/verify-source-snapshot.mjs",
+    "build:mxc-profile": "node scripts/build-mxc-profile.mjs",
+    "build": "pnpm build:mxc-profile && tsc -p tsconfig.json && node scripts/copy-desktop-assets.mjs",
+    "install:local": "sh ./install.sh",
+    "uninstall:local": "sh ./uninstall.sh",
+    "dev": "pnpm build:mxc-profile && tsx src/cli.ts",
+    "sancho": "pnpm build:mxc-profile && tsx src/cli.ts",
+    "desktop": "pnpm build && electron .",
+    "desktop:smoke": "pnpm build && SANCHO_DESKTOP_SMOKE=1 electron .",
+    "desktop:ui-test": "pnpm build && node scripts/run-desktop-ui-test.mjs scripts/desktop-ui-test.mjs",
+    "desktop:context-test": "pnpm build && node scripts/run-desktop-ui-test.mjs scripts/context-tray-ui-test.mjs",
+    "desktop:image-test": "pnpm build && node scripts/run-desktop-ui-test.mjs scripts/reply-image-ui-test.mjs",
+    "desktop:imagegen-test": "pnpm build && node scripts/run-desktop-ui-test.mjs scripts/native-image-ui-test.mjs",
+    "desktop:keyboard-test": "pnpm build && node scripts/run-desktop-ui-test.mjs scripts/keyboard-ui-test.mjs",
+    "desktop:workbench-test": "pnpm build && node scripts/run-desktop-ui-test.mjs scripts/workbench-window-ui-test.mjs && node scripts/run-desktop-ui-test.mjs scripts/workbench-window-ui-test.mjs --restore",
+    "desktop:interaction-test": "pnpm build && node scripts/run-desktop-ui-test.mjs scripts/workbench-interaction-ui-test.mjs",
+    "desktop:library-test": "pnpm build && node scripts/run-desktop-ui-test.mjs scripts/workbench-library-ui-test.mjs",
+    "desktop:draft-test": "pnpm build && node scripts/run-desktop-ui-test.mjs scripts/workbench-draft-ui-test.mjs",
+    "desktop:model-test": "pnpm build && node scripts/run-desktop-ui-test.mjs scripts/session-model-ui-test.mjs && node scripts/run-desktop-ui-test.mjs scripts/session-model-ui-test.mjs --restore",
+    "desktop:pack": "pnpm build && pnpm exec install-electron && electron-builder --dir --publish never",
+    "test": "pnpm build:mxc-profile && vitest run",
+    "test:watch": "pnpm build:mxc-profile && vitest",
+    "desktop:shortcuts-test": "pnpm build && node scripts/run-desktop-ui-test.mjs scripts/workbench-shortcuts-ui-test.mjs",
+    "desktop:components-test": "pnpm build && node scripts/run-desktop-ui-test.mjs scripts/workbench-components-ui-test.mjs",
+    "desktop:commands-test": "pnpm build && node scripts/run-desktop-ui-test.mjs scripts/composer-commands-ui-test.mjs",
+    "desktop:skills-test": "pnpm build && node scripts/run-desktop-ui-test.mjs scripts/skills-ui-test.mjs",
+    "desktop:mcp-test": "pnpm build && node scripts/run-desktop-ui-test.mjs scripts/mcp-ui-test.mjs",
+    "desktop:file-drag-test": "pnpm build && node scripts/run-desktop-ui-test.mjs scripts/context-file-drag-ui-test.mjs",
+    "desktop:language-test": "pnpm build && node scripts/run-desktop-ui-test.mjs scripts/desktop-language-ui-test.mjs",
+    "desktop:sync-test": "pnpm build && node scripts/run-desktop-ui-test.mjs scripts/session-sync-ui-test.mjs"
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "license": "MIT",
+  "build": {
+    "appId": "dev.sancho.agent",
+    "productName": "Sancho",
+    "asar": true,
+    "afterPack": "scripts/bundle-desktop-tools.mjs",
+    "npmRebuild": false,
+    "asarUnpack": [
+      "dist/credentials/*.py",
+      "dist/sandbox/bin/*",
+      "node_modules/@microsoft/mxc-sdk/bin/**/*",
+      "node_modules/@koromix/**/*",
+      "node_modules/koffi/**/*",
+      "node_modules/node-pty/**/*",
+      "node_modules/@img/**/*",
+      "node_modules/sharp/**/*"
+    ],
+    "directories": {
+      "output": "release/desktop"
+    },
+    "files": [
+      "dist/**/*",
+      "package.json",
+      "README.md",
+      "LICENSE",
+      "assets/licenses/**/*"
+    ],
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "minimumSystemVersion": "15.0",
+      "icon": "build/icon.png",
+      "extraResources": [
+        {
+          "from": "node_modules/electron/dist/LICENSE",
+          "to": "licenses/electron/LICENSE"
+        },
+        {
+          "from": "node_modules/electron/dist/LICENSES.chromium.html",
+          "to": "licenses/electron/LICENSES.chromium.html"
+        }
+      ],
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "sign": "scripts/sign-desktop.mjs",
+      "identity": null,
+      "notarize": false
+    },
+    "linux": {
+      "category": "Development",
+      "icon": "build/icon.png",
+      "target": [
+        "AppImage"
+      ]
+    },
+    "win": {
+      "icon": "build/icon.png",
+      "target": [
+        "nsis"
+      ]
+    },
+    "publish": null
+  },
+  "devDependencies": {
+    "@electron/osx-sign": "1.3.3",
+    "@types/node": "^24.0.0",
+    "electron": "45.5.0",
+    "electron-builder": "26.15.3",
+    "esbuild": "0.28.2",
+    "tsx": "^4.23.12",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.12"
+  },
+  "dependencies": {
+    "@microsoft/mxc-sdk": "1.0.0",
+    "marked": "18.1.0",
+    "sharp": "0.35.5",
+    "shell-quote": "1.12.0",
+    "undici": "7.30.2"
+  },
+  "private": true
+}

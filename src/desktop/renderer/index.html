@@ -1,0 +1,334 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Sancho</title>
+    <link rel="icon" type="image/png" href="./assets/icon.png" />
+    <link rel="stylesheet" href="./styles.css" />
+    <link rel="stylesheet" href="./context.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar">
+        <div class="drag-region"></div>
+        <div class="brand-row">
+          <!-- Sidebar-only viewport: omit the master's dark frame and square export padding. -->
+          <svg class="brand-mark" width="36" height="36" viewBox="56 104 848 848" aria-hidden="true" focusable="false">
+            <image href="./assets/icon.png" width="1024" height="1024" />
+          </svg>
+          <div class="brand-copy">
+            <div class="brand-name">Sancho</div>
+            <div id="app-version" class="brand-subtitle">Sancho</div>
+          </div>
+        </div>
+        <button id="new-task" class="new-task" type="button">
+          <span class="sidebar-icon" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24" focusable="false"><path d="M12 5v14M5 12h14" /></svg></span>
+          <span class="new-task-label" data-zh="新建会话">New session</span>
+        </button>
+        <div class="sidebar-label" data-zh="最近会话">Recent sessions</div>
+        <nav id="session-list" class="session-list" aria-label="Durable Agent sessions" data-zh-aria-label="已保存的 Agent 会话"></nav>
+        <div class="sidebar-footer">
+          <button id="auth-button" class="account-button" type="button">
+            <span class="sidebar-icon" aria-hidden="true"><span id="auth-dot" class="account-dot"></span></span>
+            <span class="account-copy">
+              <span id="auth-title" data-zh="模型连接">Model connections</span>
+              <span id="auth-detail" data-zh="管理供应商和默认模型">Providers and defaults</span>
+            </span>
+          </button>
+        </div>
+      </aside>
+
+      <main class="main-panel">
+        <header class="topbar">
+          <button id="workspace-button" class="workspace-button" type="button" title="Choose workspace" data-zh-title="选择工作区">
+            <svg class="ui-icon folder-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 7V5a2 2 0 0 1 2-2h5l3 4h6a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" /></svg>
+            <span id="workspace-name" data-zh="工作区">Workspace</span>
+            <svg class="ui-icon chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m8 10 4 4 4-4" /></svg>
+          </button>
+          <div class="topbar-controls">
+            <div class="toolbar-actions" role="group" aria-label="Workspace tools" data-zh-aria-label="工作区工具">
+              <button id="context-button" class="toolbar-icon-button" type="button" aria-label="Context tray" data-zh-aria-label="暂存区" aria-haspopup="dialog" title="Open the separate context tray window" data-zh-title="打开独立资料暂存区" data-tooltip="Context tray" data-zh-data-tooltip="暂存区">
+                <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 4v16M3 9h12"/></svg>
+              </button>
+              <button id="credentials-button" class="toolbar-icon-button" type="button" aria-label="Credentials" data-zh-aria-label="凭据" aria-haspopup="dialog" title="Manage project credentials" data-zh-title="管理项目凭据" data-tooltip="Credentials" data-zh-data-tooltip="凭据">
+                <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="8" cy="16" r="4" /><path d="m11 13 9-9m-3 3 3 3m-6 0 3 3" /></svg>
+              </button>
+              <button id="permissions-button" class="toolbar-icon-button" type="button" aria-label="Permissions" data-zh-aria-label="权限" aria-haspopup="dialog" title="File, command, and network permissions" data-zh-title="文件、命令与网络权限" data-tooltip="Permissions" data-zh-data-tooltip="权限">
+                <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6l8-3Z" /><path d="m8.5 12 2.5 2.5 4.5-5" /></svg>
+              </button>
+              <button id="extensions-button" class="toolbar-icon-button" type="button" aria-label="Extensions" data-zh-aria-label="扩展" aria-haspopup="dialog" title="Manage Skills and MCP servers" data-zh-title="管理 Skills 与 MCP 服务" data-tooltip="Extensions" data-zh-data-tooltip="扩展">
+                <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="3" width="8" height="8" rx="2" /><rect x="13" y="3" width="8" height="8" rx="2" /><rect x="3" y="13" width="8" height="8" rx="2" /><path d="M17 13v8M13 17h8" /></svg>
+              </button>
+              <button id="storage-button" class="toolbar-icon-button" type="button" aria-label="Storage" data-zh-aria-label="存储" aria-haspopup="dialog" title="Review storage usage and clean up" data-zh-title="查看存储占用与清理" data-tooltip="Storage" data-zh-data-tooltip="存储">
+                <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4" y="4" width="16" height="16" rx="3" /><path d="M4 14h16M8 17h.01M12 17h4" /></svg>
+              </button>
+              <button id="backup-button" class="toolbar-icon-button" type="button" aria-label="Backups" data-zh-aria-label="备份" aria-haspopup="dialog" title="Workspace backups and history" data-zh-title="工作区备份与历史" data-tooltip="Backups" data-zh-data-tooltip="备份">
+                <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 11a9 9 0 1 1 2.6 7.4M3 4v7h7M12 7v5l3 2" /></svg>
+              </button>
+              <button id="processes-button" class="toolbar-icon-button" type="button" aria-label="Background processes" data-zh-aria-label="后台进程" aria-haspopup="dialog" title="View or stop sandboxed background processes for this session" data-zh-title="查看或停止当前会话的后台沙箱进程" data-tooltip="Background processes" data-zh-data-tooltip="后台进程">
+                <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="m7 9 3 3-3 3m6 0h4" /></svg>
+              </button>
+            </div>
+          </div>
+        </header>
+
+        <div class="workspace-strip">
+          <nav id="window-tabs" class="window-tabs" role="tablist" aria-label="Workspace tabs" data-zh-aria-label="工作区标签"></nav>
+          <button id="new-tab" class="workspace-action" type="button" title="New tab · Ctrl-b c" data-zh-title="新建标签 · Ctrl-b c" aria-label="New tab" data-zh-aria-label="新建标签">＋</button>
+          <button id="join-tab" class="workspace-action" type="button" title="Move this pane into the previous tab and keep the other panes." data-zh-title="将当前分屏移入上一个标签，其它分屏保留" aria-label="Merge pane" data-zh-aria-label="合并分屏" data-zh="合并分屏">Merge pane</button>
+          <button id="restore-view" class="workspace-action" type="button" title="Restore a closed pane or tab · ⌘⇧T / Ctrl+Shift+T" data-zh-title="恢复关闭的分屏或标签 · ⌘⇧T / Ctrl+Shift+T" aria-label="Restore closed view" data-zh-aria-label="恢复关闭的视图" data-zh="↶ 恢复">↶ Restore</button>
+        </div>
+
+        <section id="pane-host" class="pane-host" aria-label="Agent panes" data-zh-aria-label="Agent 分屏"></section>
+
+        <footer class="tmux-status">
+          <span id="prefix-state" class="prefix-state">Ctrl-b</span>
+          <span id="pane-status" data-zh="1 标签 · 1 分屏">Tabs: 1 · Panes: 1</span>
+          <span class="status-spacer"></span>
+          <span data-zh="鼠标已启用">mouse on</span>
+          <span class="status-separator">·</span>
+          <button id="help-button" type="button" data-zh="? 快捷键">? Shortcuts</button>
+        </footer>
+      </main>
+    </div>
+
+    <dialog id="credentials-dialog" class="app-dialog credentials-dialog" aria-labelledby="credentials-heading" autofocus tabindex="-1">
+      <header class="dialog-header">
+        <span class="dialog-header-icon" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24" focusable="false"><circle cx="8" cy="16" r="4" /><path d="m11 13 9-9m-3 3 3 3m-6 0 3 3" /></svg></span>
+        <div class="dialog-header-copy">
+          <h2 id="credentials-heading" class="dialog-title" data-zh="项目凭据">Project credentials</h2>
+          <p id="credential-message" class="dialog-subtitle" role="status" data-zh="Token 不进入聊天记录。保存不会授权执行。">Tokens stay out of chat history. Saving a token does not authorize its use.</p>
+        </div>
+        <button class="dialog-close" data-close="credentials-dialog" type="button" aria-label="Close" data-zh-aria-label="关闭" title="Close" data-zh-title="关闭"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
+      </header>
+      <div class="dialog-body">
+        <section class="dialog-section">
+          <div class="dialog-section-head"><h3 class="dialog-section-title" data-zh="已保存的凭据">Saved credentials</h3></div>
+          <div id="credential-list" class="credential-list"></div>
+        </section>
+        <details class="dialog-disclosure"><summary><svg class="ui-icon disclosure-chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m9 6 6 6-6 6" /></svg><span data-zh="添加 / 替换凭据">Add / Replace credentials</span></summary>
+          <div class="dialog-disclosure-body">
+        <form id="credential-form" autocomplete="off">
+          <div class="credential-fields">
+            <label>ID<input id="credential-id" required pattern="[a-z][a-z0-9_\-]{0,47}" placeholder="github-work" /></label>
+            <label><span data-zh="显示名称">Display name</span><input id="credential-label" required maxlength="80" placeholder="Work repository" data-zh-placeholder="工作仓库" /></label>
+            <label class="wide"><span data-zh="仅允许此工作目录">Restrict to this workspace</span><input id="credential-workspace" required readonly /></label>
+            <label><span data-zh="程序中的环境变量">Environment variable used by the program</span><input id="credential-env" required value="GH_TOKEN" /></label>
+            <label><span data-zh="认证 Header">Authentication header</span><input id="credential-header" required value="Authorization" /></label>
+            <label><span data-zh="认证前缀">Authentication prefix</span><select id="credential-prefix"><option value="bearer">Bearer + Token</option><option value="none" data-zh="仅 Token（如 X-Api-Key）">Token only (e.g. X-Api-Key)</option></select></label>
+            <label>Token<input id="credential-secret" type="password" required minlength="8" maxlength="4096" autocomplete="new-password" spellcheck="false" /></label>
+            <label class="wide"><span data-zh="允许的 HTTPS 地址前缀（以 / 结尾）">Allowed HTTPS URL prefix (ends with /)</span><input id="credential-target" required type="url" placeholder="https://api.github.com/repos/owner/repo/" /></label>
+          </div>
+          <fieldset class="credential-methods dialog-chips"><legend data-zh="允许的方法（写入需主动勾选）">Allowed methods (opt in to write methods)</legend>
+            <label><input type="checkbox" name="credential-method" value="GET" checked />GET</label><label><input type="checkbox" name="credential-method" value="POST" />POST</label><label><input type="checkbox" name="credential-method" value="PUT" />PUT</label><label><input type="checkbox" name="credential-method" value="PATCH" />PATCH</label><label><input type="checkbox" name="credential-method" value="DELETE" />DELETE</label>
+          </fieldset>
+          <p class="dialog-note" data-zh="同目录、同 ID 会替换旧凭据，并撤销运行中的凭据调用。加密文件的主密钥保存在 macOS Keychain。请使用最小权限 Token；不会自动保护其他凭据文件。">Saving the same ID in this workspace replaces the old credential and revokes active calls using it. The encryption key is stored in macOS Keychain. Use a token with the minimum required permissions. Other credential files are outside this protection.</p>
+          <div class="dialog-row-end"><button class="primary-button" type="submit" data-zh="加密保存凭据">Encrypt and save credential</button></div>
+        </form>
+          </div>
+        </details>
+        <details class="dialog-disclosure"><summary><svg class="ui-icon disclosure-chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m9 6 6 6-6 6" /></svg><span data-zh="Shell 凭据代理">Shell credential proxy</span></summary>
+          <div class="dialog-disclosure-body">
+        <p class="dialog-note" data-zh="macOS App 自带 mitmproxy 12.3.1，无需另外安装。仅代理此工具调用，不修改系统代理或系统信任证书。">The macOS App includes mitmproxy 12.3.1. No separate installation is needed. The proxy applies only to this tool call. System proxy and certificate trust settings stay as they are.</p>
+        <p id="credential-proxy-status" class="dialog-callout" role="status"></p>
+        <div class="dialog-inline"><label class="dialog-field"><span class="dialog-field-label" data-zh="自定义 mitmdump 绝对路径（可选，留空使用内置）">Custom mitmdump absolute path (optional; leave empty for bundled)</span><input id="credential-proxy-path" placeholder="/opt/homebrew/bin/mitmdump" spellcheck="false" /></label>
+        <button id="credential-proxy-save" class="secondary-button" type="button" data-zh="保存代理设置">Save proxy setting</button></div>
+        <p class="dialog-note" data-zh="首版仅支持公网 HTTPS 的 Header Token、文本 / JSON 响应。SSH、签名协议、流式 / 二进制响应及后台命令不支持；失败不会交出真密钥。">This version supports header tokens and text or JSON responses over public HTTPS. SSH, signed protocols, streaming, binary responses, and background commands are unsupported. A failure does not disclose the actual secret.</p>
+          </div>
+        </details>
+      </div>
+      <div class="dialog-footer">
+        <button id="credential-revoke" class="danger-button subtle footer-start" type="button" data-zh="停止当前运行中的凭据调用">Stop active credential calls</button>
+        <button class="secondary-button" data-close="credentials-dialog" type="button" data-zh="关闭">Close</button>
+      </div>
+    </dialog>
+    <dialog id="connection-dialog" class="app-dialog connection-dialog" aria-labelledby="connection-heading" autofocus tabindex="-1">
+      <header class="dialog-header">
+        <span class="dialog-header-icon" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24" focusable="false"><path d="M9 3v5M15 3v5M6 8h12v4a6 6 0 0 1-12 0V8ZM12 18v3" /></svg></span>
+        <div class="dialog-header-copy"><h2 id="connection-heading" class="dialog-title" data-zh="模型连接">Model connections</h2></div>
+        <button class="dialog-close" data-close="connection-dialog" type="button" aria-label="Close" data-zh-aria-label="关闭" title="Close" data-zh-title="关闭"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
+      </header>
+      <div class="dialog-body">
+      <div class="connection-default">
+        <div class="connection-default-heading" data-zh="新会话默认">New-session default</div>
+        <p id="connection-default-model" role="status" data-zh="正在读取默认设置…">Loading default…</p>
+        <p id="connection-default-status" class="connection-note hidden" role="status"></p>
+      </div>
+      <label class="connection-field"><span data-zh="供应商">Provider</span><select id="connection-provider" aria-label="Provider" data-zh-aria-label="供应商"></select></label>
+      <p id="connection-credential-status" class="connection-note" role="status"></p>
+      <div id="connection-account-actions">
+        <p id="chatgpt-privacy-notice" class="connection-note" data-zh="登录时，Sancho 会向 OpenAI 发送此安装的标识符，并在这台 Mac 上加密保存验证后的账户标识、可用的邮箱和登录凭据。通过 ChatGPT 套餐发出请求时，OpenAI 会收到请求所需的会话上下文。你可以在 ChatGPT 设置中断开 Sancho。">During sign-in, Sancho sends an installation identifier to OpenAI. Your verified account ID, email if available, and login tokens are stored encrypted on this Mac. OpenAI receives the conversation context needed for requests that use your ChatGPT plan. You can disconnect Sancho in ChatGPT settings.</p>
+        <label id="connection-account-picker" class="connection-field hidden"><span data-zh="ChatGPT 账户">ChatGPT account</span><select id="connection-account" aria-describedby="chatgpt-privacy-notice"></select></label>
+        <div class="modal-actions">
+          <button id="account-login" class="secondary-button" type="button" aria-describedby="chatgpt-privacy-notice" data-zh="登录 ChatGPT">Sign in to ChatGPT</button>
+          <button id="account-add" class="secondary-button hidden" type="button" aria-describedby="chatgpt-privacy-notice" data-zh="添加账户">Add account</button>
+          <button id="account-logout" class="secondary-button" type="button" data-zh="退出账户">Sign out</button>
+        </div>
+        <div id="account-disconnect-notice" class="hidden" role="status">
+          <p class="connection-note" data-zh="已在此设备退出，但 ChatGPT 未确认撤销授权。请在 ChatGPT 的「设置 → 安全和登录 → 登录连接」中断开 Sancho。">Signed out on this device. ChatGPT did not confirm that access was revoked. Disconnect Sancho in ChatGPT under Settings → Security and login → Login connections.</p>
+          <button id="account-open-chatgpt" class="secondary-button" type="button" data-zh="打开 ChatGPT">Open ChatGPT</button>
+        </div>
+      </div>
+      <form id="connection-key-form" class="hidden">
+        <label class="connection-field">
+          <span class="connection-key-heading"><span>API Key</span><span id="connection-key-status" role="status"></span></span>
+          <input id="connection-key" type="password" autocomplete="off" spellcheck="false" aria-describedby="connection-key-status" required>
+        </label>
+        <div class="modal-actions">
+          <button id="connection-remove-key" class="secondary-button" type="button" data-zh="从本设备移除 API Key">Remove API Key from This Device</button>
+          <button id="connection-save-key" class="secondary-button" type="submit" data-zh="保存 API Key">Save key</button>
+        </div>
+        <p id="connection-key-removal-note" class="connection-note" data-zh="移除仅删除此设备保存的 API Key。要撤销密钥，请前往供应商控制台。">Removal deletes the API key saved on this device. To revoke the key, use the provider dashboard.</p>
+      </form>
+      <p id="connection-result" role="status" data-zh="尚未检查连接。">Connection has not been checked yet.</p>
+      <p id="connection-route" class="connection-route"></p>
+      <div class="modal-actions">
+        <button id="network-settings" class="secondary-button" type="button" data-zh="系统网络设置">System network settings</button>
+        <button id="check-connection" class="secondary-button" type="button" data-zh="检查模型目录">Check model catalog</button>
+      </div>
+      <div id="connection-model-form">
+        <div class="connection-model-fields">
+          <label class="connection-field"><span data-zh="模型">Model</span><select id="connection-model-select"></select></label>
+          <label class="connection-field"><span data-zh="推理档位">Effort</span><select id="connection-effort" aria-describedby="connection-effort-note"></select></label>
+        </div>
+        <p id="connection-effort-note" class="sr-only" data-zh="自动由供应商决定推理档位。">Auto lets the provider choose the effort level.</p>
+        <label id="connection-custom-model-field" class="connection-field hidden"><span data-zh="自定义模型 ID">Custom model ID</span><input id="connection-model" autocomplete="off" spellcheck="false"></label>
+        <div id="connection-long-context-field" class="connection-long-context hidden">
+          <label><input type="checkbox" id="connection-long-context" aria-describedby="connection-long-context-price"><span data-zh="为当前会话开启长上下文">Use long context for this session</span></label>
+          <p id="connection-long-context-price" class="connection-note"></p>
+        </div>
+        <p id="connection-session-note" class="connection-note hidden"></p>
+        <div class="modal-actions connection-model-actions">
+          <button id="connection-set-default" class="secondary-button" type="button" data-zh="设为新会话默认">Set as default for new sessions</button>
+          <button id="connection-use-model" class="primary-button" type="button" data-zh="用于当前会话">Use for this session</button>
+        </div>
+      </div>
+      </div>
+    </dialog>
+
+    <dialog id="login-dialog" class="app-dialog login-dialog" aria-labelledby="login-heading" autofocus tabindex="-1">
+      <header class="dialog-header">
+        <span class="dialog-header-icon" aria-hidden="true"><img src="./assets/icon.png" width="24" height="24" alt="" /></span>
+        <div class="dialog-header-copy"><h2 id="login-heading" class="dialog-title" data-zh="登录 ChatGPT">Connect ChatGPT</h2></div>
+        <button class="dialog-close" data-close="login-dialog" type="button" aria-label="Close" data-zh-aria-label="关闭" title="Close" data-zh-title="关闭"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
+      </header>
+      <div class="dialog-body">
+      <p id="login-message" class="dialog-note" data-zh="正在启动安全登录…">Starting secure sign-in…</p>
+      <button id="open-login" class="primary-button hidden" type="button" data-zh="打开 ChatGPT 登录">Open ChatGPT sign-in</button>
+      <div id="login-spinner" class="waiting-row"><span class="spinner"></span><span data-zh="等待登录">Waiting for sign-in</span></div>
+      </div>
+    </dialog>
+
+    <dialog id="chatgpt-plan-welcome-dialog" class="app-dialog login-dialog" aria-labelledby="chatgpt-plan-welcome-heading" aria-describedby="chatgpt-plan-welcome-note">
+      <header class="dialog-header">
+        <span class="dialog-header-icon" aria-hidden="true"><img src="./assets/icon.png" width="24" height="24" alt="" /></span>
+        <div class="dialog-header-copy"><h2 id="chatgpt-plan-welcome-heading" class="dialog-title" data-zh="你正在使用 ChatGPT 订阅">You're using your ChatGPT plan</h2></div>
+      </header>
+      <div class="dialog-body">
+        <p id="chatgpt-plan-welcome-note" class="dialog-note" data-zh="Sancho 中符合条件的请求会使用你的 ChatGPT 订阅用量。你可以在 ChatGPT 设置中查看和管理用量。">Eligible requests in Sancho use your ChatGPT plan. You can review and manage usage in ChatGPT settings.</p>
+      </div>
+      <div class="dialog-footer">
+        <button id="chatgpt-plan-welcome-usage" class="secondary-button" type="button" data-zh="管理用量">Manage usage</button>
+        <button class="primary-button" type="button" data-close="chatgpt-plan-welcome-dialog" data-zh="知道了" autofocus>Got it</button>
+      </div>
+    </dialog>
+
+    <dialog id="command-dialog" class="command-dialog">
+      <form id="command-form" method="dialog">
+        <label for="command-input" data-zh="Sancho 工作台命令">Sancho command</label>
+        <div class="command-line"><span>:</span><input id="command-input" autocomplete="off" spellcheck="false" /></div>
+        <p><span data-zh="例如">Try</span> <code>split-window -h</code><span data-zh="、">, </span><code>resize-pane -L 5</code><span data-zh=" 或 ">, or </span><code>save-layout</code><span data-zh="。">.</span></p>
+      </form>
+    </dialog>
+
+    <dialog id="rename-tab-dialog" class="command-dialog">
+      <div class="dialog-heading"><strong data-zh="重命名标签">Rename tab</strong><button type="button" data-close="rename-tab-dialog" aria-label="Cancel rename" data-zh-aria-label="取消重命名">×</button></div>
+      <form id="rename-tab-form"><label for="rename-tab-input" data-zh="标签名称">Tab name</label><div class="command-line"><input id="rename-tab-input" maxlength="80" required autocomplete="off" /></div><button type="submit" data-zh="保存名称">Save name</button></form>
+    </dialog>
+
+    <dialog id="processes-dialog" class="app-dialog processes-dialog" aria-labelledby="processes-heading" autofocus tabindex="-1">
+      <header class="dialog-header">
+        <span class="dialog-header-icon" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24" focusable="false"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="m7 9 3 3-3 3m6 0h4" /></svg></span>
+        <div class="dialog-header-copy">
+          <h2 id="processes-heading" class="dialog-title" data-zh="当前会话的后台沙箱进程">Sandboxed background processes for this session</h2>
+          <p class="dialog-subtitle" data-zh="后台进程保持沙箱限制；切换面板不会停止它们。退出应用会停止全部进程。">Background processes stay sandboxed and keep running when you switch panes. Quitting Sancho stops them all.</p>
+        </div>
+        <button class="dialog-close" data-close="processes-dialog" type="button" aria-label="Close" data-zh-aria-label="关闭" title="Close" data-zh-title="关闭"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
+      </header>
+      <div class="dialog-body">
+        <div id="processes-list" class="processes-list"></div>
+      </div>
+      <div class="dialog-footer">
+        <button id="processes-stop-all" class="danger-button subtle footer-start" type="button" data-zh="停止当前会话全部后台进程">Stop all background processes in this session</button>
+        <button id="processes-refresh" class="secondary-button" type="button" data-zh="刷新">Refresh</button>
+      </div>
+    </dialog>
+
+    <dialog id="extensions-dialog" class="app-dialog extensions-dialog" aria-labelledby="extensions-heading" autofocus tabindex="-1">
+      <header class="dialog-header">
+        <span class="dialog-header-icon" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24" focusable="false"><rect x="3" y="3" width="8" height="8" rx="2" /><rect x="13" y="3" width="8" height="8" rx="2" /><rect x="3" y="13" width="8" height="8" rx="2" /><path d="M17 13v8M13 17h8" /></svg></span>
+        <div class="dialog-header-copy">
+          <h2 id="extensions-heading" class="dialog-title" data-zh="扩展管理">Extensions</h2>
+          <p class="dialog-subtitle extensions-subtitle" data-zh="统一管理本地与项目级 Skills 及 MCP 服务。项目级扩展默认受工作区信任门禁保护。">Manage workspace and global Skills and MCP servers. Project-scoped extensions stay locked until you trust the workspace.</p>
+        </div>
+        <button class="dialog-close" data-close="extensions-dialog" type="button" aria-label="Close" data-zh-aria-label="关闭" title="Close" data-zh-title="关闭"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
+      </header>
+      <div class="dialog-body extensions-body">
+      <div id="extensions-trust-bar" class="extensions-trust-bar">
+        <span id="extensions-trust-status" role="status" data-zh="正在检查工作区信任状态…">Checking workspace trust…</span>
+        <button id="extensions-trust-toggle" class="secondary-button" type="button" data-zh="信任此工作区扩展">Trust workspace extensions</button>
+      </div>
+      <div class="extensions-tabs" role="tablist" aria-label="Extension categories" data-zh-aria-label="扩展分类">
+        <button id="extensions-tab-skills" class="extensions-tab active" role="tab" aria-selected="true" aria-controls="extensions-panel-skills" type="button">Skills</button>
+        <button id="extensions-tab-mcp" class="extensions-tab" role="tab" aria-selected="false" aria-controls="extensions-panel-mcp" type="button">MCP</button>
+      </div>
+      <section id="extensions-panel-skills" class="extensions-panel" role="tabpanel" aria-labelledby="extensions-tab-skills">
+        <div class="extensions-toolbar">
+          <input id="skills-search-input" type="search" placeholder="Filter skills by name, source, or description…" data-zh-placeholder="按名称、来源或描述筛选 Skills…" aria-label="Filter skills" data-zh-aria-label="筛选技能" />
+          <button id="skills-refresh-button" class="secondary-button" type="button" data-zh="重新扫描">Rescan</button>
+        </div>
+        <p id="skills-status-message" class="extensions-status" role="status" data-zh="准备就绪。">Ready.</p>
+        <div class="extensions-split">
+          <div id="skills-list" class="extensions-list" aria-label="Discovered skills" data-zh-aria-label="已发现的技能"></div>
+          <div id="skills-detail" class="extensions-detail" aria-live="polite"></div>
+        </div>
+      </section>
+      <section id="extensions-panel-mcp" class="extensions-panel" role="tabpanel" aria-labelledby="extensions-tab-mcp" hidden>
+        <div class="extensions-toolbar">
+          <input id="mcp-search-input" type="search" placeholder="Filter MCP servers by ID, transport, URL, or tool…" data-zh-placeholder="按服务 ID、传输类型、地址或工具筛选…" aria-label="Filter MCP servers" data-zh-aria-label="筛选 MCP 服务" />
+          <button id="mcp-add-button" class="primary-button" type="button" data-zh="+ 添加服务">+ Add Server</button>
+          <button id="mcp-refresh-button" class="secondary-button" type="button" data-zh="刷新并探测">Refresh &amp; Connect</button>
+        </div>
+        <p id="mcp-status-message" class="extensions-status" role="status" data-zh="准备就绪。">Ready.</p>
+        <div class="extensions-split">
+          <div id="mcp-list" class="extensions-list" aria-label="Configured MCP servers" data-zh-aria-label="已配置的 MCP 服务"></div>
+          <div id="mcp-detail" class="extensions-detail" aria-live="polite"></div>
+        </div>
+      </section>
+      </div>
+    </dialog>
+    <dialog id="help-dialog" class="help-dialog">
+      <div class="dialog-heading"><div><strong data-zh="工作台快捷键">Workbench shortcuts</strong><span data-zh="先按 Ctrl-b，再按下列键；Shift 不会取消前缀">Press Ctrl-b, then one of the keys below. Shift keeps the prefix active.</span></div><button data-close="help-dialog" type="button" aria-label="Close" data-zh-aria-label="关闭">×</button></div>
+      <div class="key-grid">
+        <kbd>%</kbd><span data-zh="左右分屏">Split side by side</span><kbd>"</kbd><span data-zh="上下分屏">Split top and bottom</span>
+        <kbd>← ↑ ↓ →</kbd><span data-zh="切换分屏">Switch pane</span><kbd data-zh="Ctrl + 方向键">Ctrl + arrows</kbd><span data-zh="调整分屏大小">Resize pane</span>
+        <kbd>z</kbd><span data-zh="放大 / 还原分屏">Zoom / Restore pane</span><kbd>x / Shift+X</kbd><span data-zh="关闭分屏，保留会话">Close pane and keep session</span>
+        <kbd>c</kbd><span data-zh="新建标签">New tab</span><kbd>n / p</kbd><span data-zh="下一个 / 上一个标签">Next / Previous tab</span>
+        <kbd>0 … 9</kbd><span data-zh="选择标签">Select tab</span><kbd>w</kbd><span data-zh="标签与分屏概览">Tabs and panes overview</span>
+        <kbd>!</kbd><span data-zh="移到新标签">Move to new tab</span><kbd>:</kbd><span data-zh="命令输入">Command input</span>
+        <kbd>[</kbd><span data-zh="vi 滚动 / 复制模式">vi scrolling / copy mode</span><kbd>d</kbd><span data-zh="收起主聊天窗口">Minimize main chat window</span>
+      </div>
+      <p class="help-note" data-zh="⌘⇧T / Ctrl+Shift+T 可直接恢复关闭的视图，无需 Ctrl-b 前缀。前缀等待2秒后失效，Esc 可取消。分屏和标签关闭后会话仍保留；资料窗独立开关。">Press ⌘⇧T / Ctrl+Shift+T to restore a closed view without the Ctrl-b prefix. Press Esc to cancel the prefix. Closing a pane or tab keeps its session. The context tray opens and closes separately.</p>
+      <p class="help-note" data-zh="直接快捷键：⌘T 新标签，⌘W 关闭当前视图，⌘\ 左右分屏，⌘⇧K 资料窗（其他平台用 Ctrl）。">Direct shortcuts: ⌘T opens a tab, ⌘W closes the current view, ⌘\ splits side by side, and ⌘⇧K opens the context tray. On other platforms use Ctrl instead of ⌘.</p>
+      <p class="help-note" data-zh="选中文字后点“存到暂存区”，或拖入资料窗。图片可点击查看原图；资料“放入输入框”后由你发送。资料窗可搜索、置顶、粘贴、导出和恢复已移除内容。">Select text and choose Save to Context Tray, or drag it into the tray. Click an image to view the original. Insert into composer adds the item to your draft for you to send. In the tray, you can search, pin the window, paste, export, and restore removed items.</p>
+    </dialog>
+
+    <div id="toast" class="toast hidden" role="status"></div>
+    <script type="module" src="./renderer.js"></script>
+  </body>
+</html>

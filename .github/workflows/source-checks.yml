@@ -1,0 +1,54 @@
+name: Source checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    name: source (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Ubuntu
+            runner: ubuntu-24.04
+          - platform: macOS Apple Silicon
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm repo:audit --staged
+      - run: pnpm build
+      - run: pnpm test
+      - name: Install Electron
+        if: runner.os == 'macOS'
+        run: pnpm exec install-electron
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: ''
+      - name: Check the desktop workbench
+        if: runner.os == 'macOS'
+        env:
+          SANCHO_QA_VISIBLE: "1"
+          SANCHO_QA_NATIVE_CLIPBOARD: "1"
+        run: |
+          node scripts/run-desktop-ui-test.mjs scripts/keyboard-ui-test.mjs
+          node scripts/run-desktop-ui-test.mjs scripts/desktop-language-ui-test.mjs
+          node scripts/run-desktop-ui-test.mjs scripts/workbench-components-ui-test.mjs
+          node scripts/run-desktop-ui-test.mjs scripts/composer-commands-ui-test.mjs
+          node scripts/run-desktop-ui-test.mjs scripts/clipboard-runtime-ui-test.mjs

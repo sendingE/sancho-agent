@@ -1,0 +1,45 @@
+// Actual compiled CLI plus RuntimeHost backup RPCs; real Git/MXC, synthetic local data only.
+import assert from 'node:assert/strict';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {mkdtemp,mkdir,readFile,writeFile,rm,realpath} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join,resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {WorkspaceBackupStore} from '../dist/backup/store.js';
+import {RuntimeHost} from '../dist/runtime-host/host.js';
+const exec=promisify(execFile),root=await realpath(await mkdtemp(join(tmpdir(),'sancho-ignore-cli-'))),cwd=join(root,'work'),home=join(root,'home');
+await mkdir(cwd);await mkdir(home);
+const env={...process.env,SANCHO_HOME:home,NODE_USE_ENV_PROXY:'0',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null',GIT_AUTHOR_NAME:'Synthetic',GIT_AUTHOR_EMAIL:'fixture@example.invalid',GIT_COMMITTER_NAME:'Synthetic',GIT_COMMITTER_EMAIL:'fixture@example.invalid'};
+const git=async(...args)=>(await exec('git',args,{cwd,env})).stdout.trim();
+const cli=async args=>(await exec(process.execPath,[resolve('dist/cli.js'),...args],{cwd,env,timeout:20000})).stdout;
+let host;
+try {
+  await git('init','--template=');await writeFile(join(cwd,'private.txt'),'synthetic original');await writeFile(join(cwd,'keep.txt'),'ordinary');await git('add','.');await git('commit','-m','synthetic');
+  const store=new WorkspaceBackupStore(home),old=await store.capture({workspace:cwd,sessionId:'before',runId:'before',callId:'before',tool:'write_file'}),index=await readFile(join(cwd,'.git/index')),head=await git('rev-parse','HEAD');
+  await writeFile(join(cwd,'.gitignore'),'private.txt\n');
+  const hook=join(root,'offline-provider.mjs'),url=name=>pathToFileURL(resolve('dist',name)).href;
+  await writeFile(hook,`import {ProviderConnections} from ${JSON.stringify(url('providers/connections.js'))};
+import {TerminalUi} from ${JSON.stringify(url('ui/terminal-ui.js'))};
+ProviderConnections.prototype.verifyConnected=async()=>{};
+ProviderConnections.prototype.create=(_id,model)=>{let count=0;return {model,reasoningEffort:undefined,setModel(){},setReasoningEffort(){},async getContextLimits(){return {source:'configured',contextWindow:100000,identity:'offline'};},async respond(){if(count++===0)return {text:'',toolCalls:[{callId:'write-fixture',name:'write_file',arguments:{path:'cli-result.txt',content:'CLI ordinary result'},rawArguments:'{"path":"cli-result.txt","content":"CLI ordinary result"}'}],outputItems:[{type:'function_call',call_id:'write-fixture',name:'write_file',arguments:'{"path":"cli-result.txt","content":"CLI ordinary result"}'}]};return {text:'Synthetic CLI complete',toolCalls:[],outputItems:[{role:'assistant',content:'Synthetic CLI complete'}]};}};};
+TerminalUi.prototype.approve=async()=>true;
+globalThis.fetch=async()=>{throw new Error('No public network allowed in fixture');};
+`);
+  const output=await exec(process.execPath,['--import',hook,resolve('dist/cli.js'),'run','--cwd',cwd,'--session','ignore-cli','--permission-mode','full-allow','Write the synthetic result'],{env,cwd,timeout:20000});
+  assert.ok(output.stdout.includes('Synthetic CLI complete'));assert.equal(await readFile(join(cwd,'cli-result.txt'),'utf8'),'CLI ordinary result');
+  const snapshots=JSON.parse(await cli(['backup','list','--cwd',cwd]));assert.equal(snapshots.length,2);
+  const current=snapshots.find(s=>s.id!==old.id),inspected=JSON.parse(await cli(['backup','show',current.id,'--cwd',cwd]));assert.deepEqual(inspected.paths,['.gitignore','keep.txt']);
+  const oldInspected=JSON.parse(await cli(['backup','show',old.id,'--cwd',cwd]));assert.ok(oldInspected.paths.includes('private.txt'));
+  assert.equal(await git(`--git-dir=${store.directory(cwd)}/repository.git`,'show',`${old.tree}:private.txt`),'synthetic original');
+  assert.deepEqual(await readFile(join(cwd,'.git/index')),index);assert.equal(await git('rev-parse','HEAD'),head);
+  await writeFile(join(cwd,'private.txt'),'synthetic later edit');
+  host=new RuntimeHost({homeDirectory:home,defaultWorkspace:cwd,providerFactory:()=>({model:'offline',reasoningEffort:undefined,setModel(){},setReasoningEffort(){},async listModels(){return {models:[]};},async respond(){return {text:'unused',toolCalls:[],outputItems:[]};}}),emit(){}});
+  const session=await host.request('session/create',{cwd}),sessionId=session.session.id;
+  const next=await store.capture({workspace:cwd,sessionId,runId:'next',callId:'next',tool:'run_command'});
+  const hostList=await host.request('backup/list',{sessionId});assert.equal(hostList.length,3);
+  const hostCurrent=await host.request('backup/inspect',{sessionId,id:next.id});assert.deepEqual(hostCurrent.paths,['.gitignore','cli-result.txt','keep.txt']);
+  const hostOld=await host.request('backup/inspect',{sessionId,id:old.id});assert.ok(hostOld.paths.includes('private.txt'));assert.deepEqual(await readFile(join(cwd,'.git/index')),index);assert.equal(await readFile(join(cwd,'private.txt'),'utf8'),'synthetic later edit');
+  const receipt={checks:['real compiled CLI model Tool Call -> actual MXC write with pre-tool filtered backup','actual CLI backup list/show omits unchanged newly ignored tracked path','old snapshot and raw bytes remain readable','subsequent modified ignored file remains excluded','desktop RuntimeHost backup/list and backup/inspect use the same filtered tree','source Git index and HEAD unchanged'],snapshots:3,realProviderRequests:0,scope:'actual compiled CLI entry + real Git/MXC + desktop RuntimeHost RPC; offline synthetic provider, fixture-only trust approval; no GUI or native drag, no personal App or account'};
+  await mkdir('build/qa/backup-ignore-rule',{recursive:true});await writeFile('build/qa/backup-ignore-rule/cli-host-results.json',JSON.stringify(receipt,null,2)+'\n');console.log(JSON.stringify(receipt,null,2));
+} finally {await host?.shutdown();await rm(root,{recursive:true,force:true});}

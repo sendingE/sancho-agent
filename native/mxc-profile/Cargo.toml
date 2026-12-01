@@ -1,0 +1,13 @@
+[package]
+name = "sancho-mxc-profile"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+# Match the Node MXC runtime. Profile generation uses version-specific backend APIs.
+mxc-sdk = "=1.0.0"
+
+[profile.release]
+strip = true

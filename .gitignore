@@ -1,0 +1,52 @@
+# Dependencies and generated code (including nested evaluation tooling).
+node_modules/
+dist/
+.runtime/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
+*.tsbuildinfo
+
+# Release assets belong in Releases, not Git history.
+/release/
+/artifacts/
+/coverage/
+/build/qa/
+/build/icon.iconset/
+# Keep assets/brand and build/icon.png, icon.icns, icon.svg.
+
+# Local credentials and environment; templates still undergo the content audit.
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+!.env.*.example
+auth.json
+openai-sign-in.json
+model-provider-keys.json
+credentials.json
+.sancho/
+.codex/
+.claude/
+.ssh/
+.aws/
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.keychain
+*.keychain-db
+.npmrc.local
+
+# Scratch files. Do not blanket-ignore JSON, manifests, lockfiles or evals/.
+*.log
+*.tmp
+*.swp
+*.swo
+.DS_Store

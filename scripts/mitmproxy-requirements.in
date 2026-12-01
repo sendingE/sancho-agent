@@ -1,0 +1,2 @@
+# Optional host-side credential proxy. Does not run inside the tool sandbox.
+mitmproxy==12.3.1
