@@ -1,4 +1,4 @@
-import { syncPoint, type SessionSyncPoint } from "../runtime-host/session-sync.js";
+import { syncPoint, type SessionSyncPoint } from "../workbench/session-sync.js";
 
 export const SYNC_BUFFER_EVENTS = 512;
 export const SYNC_BUFFER_BYTES = 4 * 1024 * 1024;

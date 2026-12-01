@@ -1,6 +1,6 @@
 import { displayModelEffort, displayModelProvider, language, sessionDisplayTitle, t } from "../i18n.js";
 import type { PaneState } from "../layout-state.js";
-import type { SessionSummary, TranscriptItem } from "../../runtime-host/host.js";
+import type { OpenSession, TranscriptItem } from "../../workbench/session.js";
 import { continueTaskMessage, failureSummary, recoveryInput } from "./failure.js";
 import { approvalCard } from "./approval-card.js";
 import type { ApprovalChoice, ApprovalRequest, PermissionPreset, SessionPermissionPreset, SessionPermissions } from "../../security/approval.js";
@@ -11,11 +11,9 @@ import { ContextComposer, installContextCapture, imageElement } from "./context.
 import type { UserImage, UserInputPresentation } from "../../runtime/types.js";
 import { matchesDraft, type DraftSnapshot } from "../draft-state.js";
 import { activityLabel, isSessionBusy, queuesComposerInput } from "./activity.js";
-import type { JournalFailureInfo } from "../../runtime/journal-error.js";
 import type { CompactionRequest } from "../../runtime/types.js";
 import { parseComposerCommand } from "../composer-command.js";
 import { ComposerCommands } from "./composer-commands.js";
-import type { SessionSyncPoint } from "../../runtime-host/session-sync.js";
 import type { SyncStatus } from "../session-sync.js";
 
 const permissionPresets = {
@@ -31,17 +29,7 @@ const permissionPresentations = {
   "workspace-edits": ["Legacy Workspace Edits", "旧版工作区编辑", "Allows file edits after workspace trust is confirmed. Command and network approvals still apply.", "信任工作区后允许文件编辑，命令及联网仍需遵守审批规则。"],
 } as const satisfies Record<SessionPermissionPreset, readonly [string, string, string, string]>;
 
-export interface OpenSession {
-  sync?: SessionSyncPoint;
-  session: SessionSummary;
-  state: { activeRunId: string | null; phase: string; persistenceError?: JournalFailureInfo; activeCompactionId?: string | null; compactions?: CompactionRequest[]; queuePaused?: boolean };
-  transcript: TranscriptItem[];
-  streamingText?: string;
-  config: { provider?: string; model: string; reasoningEffort: string | null; longContext?: boolean };
-  permissions?: SessionPermissions;
-  pendingApprovals?: ApprovalRequest[];
-  activity?: TimedAgentActivity;
-}
+export type { OpenSession } from "../../workbench/session.js";
 
 export interface PaneActions {
   retrySync?(): void;
