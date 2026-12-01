@@ -17,7 +17,7 @@ await app.whenReady();console.log("electron ready");
 const window=new BrowserWindow({show:true,width:1300,height:900,webPreferences:{backgroundThrottling:false,nodeIntegration:false,contextIsolation:true,sandbox:true}});
 const productRoot=process.argv[2]?resolve(process.argv[2]):resolve('.');
 const url=path=>pathToFileURL(resolve(productRoot,path)).href;
-await writeFile(join(root,'index.html'),`<!DOCTYPE html><html><head><meta charset="utf-8"><link rel="stylesheet" href="${url('dist/desktop/renderer/styles.css')}"></head><body style="display:block;background:#f7f5ef"><main id="fixture" style="width:100%;height:850px;position:relative"></main><script type="module">
+await writeFile(join(root,'index.html'),`<!DOCTYPE html><html><head><meta charset="utf-8"><link rel="stylesheet" href="${url('dist/desktop/renderer/appearance.css')}"><link rel="stylesheet" href="${url('dist/desktop/renderer/styles.css')}"></head><body style="display:block;background:var(--app-bg)"><main id="fixture" style="width:100%;height:850px;position:relative"></main><script type="module">
 import {CopyModeView} from '${url('dist/desktop/renderer/copy-mode.js')}';
 import {chooseItems,textPrompt,keyPrompt,showMenu} from '${url('dist/desktop/renderer/workbench-dialogs.js')}';
 import {showShortcutSettings} from '${url('dist/desktop/renderer/shortcut-settings.js')}';
