@@ -444,6 +444,12 @@ Usage:
   sancho backup usage             Inspect backup storage and cleanup rules
   sancho backup prune [--yes]      Apply 15-day / 500 MiB rules
   sancho backup clear [project-key] [--yes] [--cwd <directory>]
+  sancho backup restore-preview <snapshot> <files...>
+  sancho backup restore-inspect <token> <file>
+  sancho backup restore-apply <token> <same-files...>
+  sancho backup restore-undo-preview <receipt> <files...>
+  sancho backup restore-list
+  sancho backup restore-status <receipt>
   sancho permissions set <file>   Save validated rules; reload active sessions
   sancho skills [list|show <name>|enable <name>|disable <name>|trust [--revoke]] [--cwd <directory>]
   sancho mcp [list|add|remove <id>|enable <id>|disable <id>|test <id>|trust [--revoke]] [--cwd <directory>]

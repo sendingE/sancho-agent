@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { WorkspaceBackupStore, type BackupMode } from "./store.js";
 import { BackupMaintenance } from "./maintenance.js";
 import { BackupControl } from "./control.js";
+import { WorkspaceRestore } from "./restore.js";
 import { digest } from "../storage/files.js";
 import { realpath } from "node:fs/promises";
 
@@ -25,10 +26,31 @@ export async function backupCommand(store: WorkspaceBackupStore, cwd: string, ac
 
 export async function backupCli(argv: string[], store = new WorkspaceBackupStore(), output = (text: string) => { process.stdout.write(text); }): Promise<void> {
   const args = [...argv]; let cwd = process.cwd();
+  const separator = args.indexOf("--");
+  const literal = separator < 0 ? [] : args.splice(separator).slice(1);
   const index = args.indexOf("--cwd");
   if (index >= 0) {
     const path = args[index + 1]; if (!path) throw new Error("--cwd requires a directory.");
     cwd = resolve(path); args.splice(index, 2);
+  }
+  args.push(...literal);
+  if (["restore-preview", "restore-apply", "restore-undo-preview", "restore-status", "restore-list", "restore-inspect"].includes(args[0] ?? "")) {
+    const [command, id, ...paths] = args;
+    const restore = new WorkspaceRestore(store);
+    if (command === "restore-list" && !id) { output(JSON.stringify(await restore.list(cwd), null, 2) + "\n"); return; }
+    if (!id || (command === "restore-status" ? paths.length > 0
+      : command === "restore-inspect" ? paths.length !== 1 : command === "restore-list" || paths.length === 0)) {
+      throw new Error("Usage: sancho backup restore-preview <snapshot> <files...> | restore-inspect <token> <file> | restore-apply <token> <same-files...> | restore-undo-preview <receipt> <files...> | restore-list | restore-status <receipt>");
+    }
+    const result = command === "restore-status" ? await restore.status(cwd, id)
+      : command === "restore-inspect" ? await restore.inspect(cwd, id, paths[0]!)
+      : command === "restore-apply" ? await restore.apply(cwd, id, paths)
+      : await restore.preview(cwd, { kind: command === "restore-preview" ? "snapshot" : "receipt", id }, paths);
+    output(JSON.stringify(result, null, 2) + "\n");
+    if (command === "restore-apply" && "phase" in result && ["rolled_back", "rollback_incomplete"].includes(result.phase)) {
+      throw new Error(`Workspace restore did not complete (${result.phase}). Review the recovery receipt above.`);
+    }
+    return;
   }
   const control = new BackupControl(new BackupMaintenance(store));
   if (["prune", "clear"].includes(args[0] ?? "")) {
