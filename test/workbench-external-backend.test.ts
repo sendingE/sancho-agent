@@ -106,6 +106,27 @@ async function fixture(hooks: {
 }
 
 describe("external workbench backend", () => {
+  it("redacts tool labels and output in the committed external transcript", async () => {
+    const test = await fixture();
+    const opened = await test.backend.create({ agent: "agy", cwd: test.cwd });
+    const id = opened.session.id;
+    await test.start(id, "run command");
+    const sent = await test.waitForSend(0);
+    const secret = "synthetic-private-value";
+    test.connection(id).emit({
+      kind: "tool", id: "command", status: "completed",
+      title: `env API_KEY=${secret} check`, detail: `token=${secret}`,
+    });
+    sent.finish();
+    await vi.waitFor(async () => {
+      const record = await test.store.read(id);
+      expect(record.phase).toBe("completed");
+      expect(record.transcript.find(entry => entry.kind === "tool"))
+        .toMatchObject({ name: "env API_KEY=[REDACTED] check", text: "token=[REDACTED]" });
+      expect(JSON.stringify(record)).not.toContain(secret);
+    });
+  });
+
   it("creates and opens a local session lazily, then durably registers a prompt before dispatching it", async () => {
     const f = await fixture();
     const id = await f.create();

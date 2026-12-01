@@ -55,6 +55,10 @@ export class ExternalBackend {
       isExternalAgent(id) && this.options.drivers[id] ? [{ id, ...agent }] : []);
   }
 
+  owns(id: string): Promise<boolean> {
+    return this.#sessions.has(id) ? Promise.resolve(true) : this.#store.has(id);
+  }
+
   async lists(): Promise<SessionSummary[]> {
     const sessions = await Promise.all((await this.#store.ids()).map(async id => {
       try { return this.summary(await this.load(id)); }
@@ -545,7 +549,7 @@ export class ExternalBackend {
       const id = session.toolIds.get(event.id) ?? randomUUID();
       session.toolIds.set(event.id, id);
       const previous = session.record.transcript.findIndex(entry => entry.id === id);
-      const tool: TranscriptItem = { ...item("tool", event.detail === undefined ? undefined : redactLogText(event.detail)), id, callId: id, name: event.title,
+      const tool: TranscriptItem = { ...item("tool", event.detail === undefined ? undefined : redactLogText(event.detail)), id, callId: id, name: redactLogText(event.title),
         ...(event.status === "running" ? {} : { ok: event.status === "completed" }) };
       if (previous === -1) session.record.transcript.push(tool);
       else session.record.transcript[previous] = tool;

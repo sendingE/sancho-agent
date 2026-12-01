@@ -44,7 +44,15 @@ export class WorkbenchRouter implements WorkbenchBackend {
     if (method === "workbench/agents") return this.#external.available();
     const values = properties(params);
     if (method === "workbench/session/create") return this.#external.create(values);
-    if (isExternalSessionId(values.sessionId)) return this.#external.request(values.sessionId, method, values);
+    if (isExternalSessionId(values.sessionId)) {
+      if (await this.#external.owns(values.sessionId)) return this.#external.request(values.sessionId, method, values);
+      // The native CLI accepted user-defined session IDs before Workbench.
+      // An unknown external ID must not silently create a new native session.
+      const { sessions } = await this.native.request("session/list") as { sessions: SessionSummary[] };
+      if (!sessions.some(session => session.id === values.sessionId)) {
+        throw new Error("No saved session exists for this Workbench session ID.");
+      }
+    }
     return this.native.request(method, params);
   }
 

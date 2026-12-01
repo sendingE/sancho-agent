@@ -17,7 +17,7 @@ describe("Workbench backend routing", () => {
     const home = await mkdtemp(join(tmpdir(), "sancho-router-test-"));
     roots.push(home);
     const nativeSession = {
-      id: "native", cwd: home, title: "Native", active: false, phase: "idle",
+      id: "workbench-11111111-1111-1111-1111-111111111111", cwd: home, title: "Native", active: false, phase: "idle",
       createdAt: "2020-01-01T00:00:00.000Z", updatedAt: "2020-01-01T00:00:00.000Z",
     } satisfies SessionSummary;
     const initialized = { server: { runtimeId: "native-instance" }, sessions: [nativeSession], auth: { loggedIn: false } };
@@ -50,11 +50,14 @@ describe("Workbench backend routing", () => {
       expect(await router.request("session/list")).toMatchObject({ sessions: [opened.session, nativeSession] });
       expect(receive).toHaveBeenCalledWith(expect.objectContaining({ method: "session/updated" }));
 
-      const nativeParams = { sessionId: "native", preset: "manual" };
+      const nativeParams = { sessionId: nativeSession.id, preset: "manual" };
       expect(await router.request("session/permissions/set_preset", nativeParams)).toEqual({ native: "session/permissions/set_preset" });
       expect(native.request).toHaveBeenLastCalledWith("session/permissions/set_preset", nativeParams);
       await expect(router.request("session/permissions/set_preset", { ...nativeParams, sessionId: opened.session.id })).rejects.toThrow("does not expose");
       expect(native.request).toHaveBeenLastCalledWith("session/permissions/set_preset", nativeParams);
+      await expect(router.request("session/open", { sessionId: "workbench-22222222-2222-2222-2222-222222222222" }))
+        .rejects.toThrow("No saved session");
+      expect(native.request).not.toHaveBeenCalledWith("session/open", expect.anything());
       expect((await router.request("initialize") as typeof initialized).auth).toEqual(initialized.auth);
     } finally { await router.stop(); }
     expect(native.stop).toHaveBeenCalledTimes(1);

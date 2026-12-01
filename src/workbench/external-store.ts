@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { readdir } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import type { UserImage, UserInputPresentation } from "../runtime/types.js";
 import { atomicWrite, missing, readRegular } from "../storage/files.js";
 import type { ExternalAgentId } from "./external-agent.js";
@@ -46,6 +46,11 @@ export class ExternalSessionStore {
       throw error;
     });
     return entries.filter(name => name.endsWith(".json")).map(name => name.slice(0, -5)).filter(isExternalSessionId);
+  }
+
+  async has(id: string): Promise<boolean> {
+    try { await lstat(this.path(id)); return true; }
+    catch (error) { if (missing(error)) return false; throw error; }
   }
 
   async read(id: string): Promise<ExternalSessionRecord> {
