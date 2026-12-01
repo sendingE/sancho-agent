@@ -4,12 +4,12 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { subscriptionNetwork } from "../src/network/subscription-fetch.js";
 import * as egress from "../src/network/egress-proxy.js";
+import type { AgentJournalEventType } from "../src/runtime/types.js";
 import { networkTarget } from "../src/security/permission-rules.js";
 import type { ProviderRequest, ProviderTurn, ToolCall } from "../src/core/types.js";
 import type { ModelCatalog } from "../src/providers/model-catalog-store.js";
 import { RuntimeHost, type RuntimeHostProvider } from "../src/runtime-host/host.js";
 import { FileEventJournal } from "../src/runtime/event-journal.js";
-import type { AgentJournalEventType } from "../src/runtime/types.js";
 import { MxcExecutor } from "../src/sandbox/mxc-executor.js";
 import { JsonRpcError, errorResponse, parseJsonRpcLine } from "../src/runtime-host/protocol.js";
 
