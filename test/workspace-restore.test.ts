@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { chmod, link, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -8,7 +9,7 @@ import { backupCli } from "../src/backup/cli.js";
 import { WorkspaceRestore } from "../src/backup/restore.js";
 import * as fileOperations from "../src/backup/restore-files.js";
 import { WorkspaceBackupStore } from "../src/backup/store.js";
-import { leaseSession } from "../src/storage/files.js";
+import { digest, leaseSession } from "../src/storage/files.js";
 
 describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("explicit workspace restore", () => {
   let temporary: string, workspace: string, home: string;
@@ -175,5 +176,63 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
     const previous = await read("git-metadata/HEAD");
     await expect(restore.preview(workspace, snap, ["git-metadata/HEAD"])).rejects.toThrow(/metadata/);
     expect(await read("git-metadata/HEAD")).toBe(previous);
+  });
+
+  test("undo cannot remove a replacement or a file whose creation the receipt did not verify", async () => {
+    await write("file", "snapshot bytes"); const snap = await capture(); await unlink(join(workspace, "file"));
+    const plan = await restore.preview(workspace, snap, ["file"]);
+    const result = await restore.apply(workspace, plan.token, ["file"]);
+    const receipt = { kind: "receipt" as const, id: result.id! };
+    const receiptFile = join(home, "workspace-restore", digest(workspace), "receipts", `${receipt.id}.json`);
+    const raw = JSON.parse(await readFile(receiptFile, "utf8"));
+    await write("file", "manual bytes");
+    await expect(restore.preview(workspace, receipt, ["file"])).rejects.toThrow(/no longer matches/);
+    for (const phase of ["attempting", "unconfirmed", "reverted"]) {
+      const row = { ...raw.files[0], phase };
+      if (phase !== "reverted") delete row.after;
+      await writeFile(receiptFile, JSON.stringify({ ...raw, phase: "in_progress", files: [row] }));
+      await expect(restore.preview(workspace, receipt, ["file"])).rejects.toThrow(/verified creation/);
+    }
+    expect(await read("file")).toBe("manual bytes");
+  });
+
+  test("refuses malformed before images that no longer match the stored bytes, mode or absence", async () => {
+    await write("file", "original"); const snap = await capture(); await write("file", "later");
+    const plan = await restore.preview(workspace, snap, ["file"]);
+    const result = await restore.apply(workspace, plan.token, ["file"]);
+    const receipt = { kind: "receipt" as const, id: result.id! };
+    const receiptFile = join(home, "workspace-restore", digest(workspace), "receipts", `${receipt.id}.json`);
+    const raw = JSON.parse(await readFile(receiptFile, "utf8"));
+    for (const before of [null, { ...raw.files[0].before, data: Buffer.from("mismatch").toString("base64") },
+      { ...raw.files[0].before, mode: raw.files[0].before.mode ^ 0o100 }]) {
+      await writeFile(receiptFile, JSON.stringify({ ...raw, files: [{ ...raw.files[0], before }] }));
+      await expect(restore.preview(workspace, receipt, ["file"])).rejects.toThrow(/do not match/);
+    }
+    expect(await read("file")).toBe("original");
+  });
+
+  test("reserves the 32nd receipt for recovery and refuses more writes after it is used", async () => {
+    await write("file", "original"); const snap = await capture(); await write("file", "later");
+    await write("extra", "outside the selection");
+    const plan = await restore.preview(workspace, snap, ["file"]);
+    const result = await restore.apply(workspace, plan.token, ["file"]);
+    const directory = join(home, "workspace-restore", digest(workspace), "receipts");
+    const initial = JSON.parse(await readFile(join(directory, `${result.id}.json`), "utf8"));
+    for (let count = 1; count < 31; count++) {
+      const id = randomUUID();
+      await writeFile(join(directory, `${id}.json`), JSON.stringify({ ...initial, id }));
+    }
+    await write("file", "manual");
+    const next = await restore.preview(workspace, snap, ["file"]);
+    await expect(restore.apply(workspace, next.token, ["file"])).rejects.toThrow(/receipt limit/);
+    expect(await read("file")).toBe("manual");
+    const undo = await restore.preview(workspace, { kind: "receipt", id: result.id! }, ["file"]);
+    const undone = await restore.apply(workspace, undo.token, ["file"]);
+    expect(await read("file")).toBe("later");
+    const afterUndo = await restore.preview(workspace, { kind: "receipt", id: undone.id! }, ["file"]);
+    await expect(restore.apply(workspace, afterUndo.token, ["file"])).rejects.toThrow(/receipt limit/);
+    expect(await read("file")).toBe("later");
+    expect(await read("extra")).toBe("outside the selection");
+    expect(await restore.list(workspace)).toHaveLength(32);
   });
 });

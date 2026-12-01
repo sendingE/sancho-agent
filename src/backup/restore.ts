@@ -174,12 +174,24 @@ export class WorkspaceRestore {
     else {
       const receipt = await this.receipt(workspace, source.id);
       if (receipt.root !== root) throw new Error("The receipt belongs to a different workspace directory identity.");
-      targets = paths.map(path => {
+      targets = paths.map((path, index) => {
         const file = receipt.files.find(entry => entry.path === path);
         if (!file || file.phase === "not_started") throw new Error("The recovery receipt does not cover one of the selected files.");
+        const before = fromStored(file.before);
+        if (!matchesImage(file.current, before)) throw new Error("The recovery receipt bytes or mode do not match its saved file state.");
         // Explicit recovery is available even when the previous process was
-        // interrupted. It uses a new preview, not inferred ownership of edits.
-        return fromStored(file.before);
+        // interrupted, but absence is not in itself authority to delete a file.
+        if (file.before === null) {
+          if (!file.after || (file.phase !== "applied" && file.phase !== "unconfirmed")) {
+            throw new Error("This receipt lacks verified creation evidence. Review the file manually; it will not be removed.");
+          }
+          const current = observed[index]!.state;
+          if (current && !sameState(current, file.after)) {
+            throw new Error("The current file no longer matches what the restore created. Review the file manually; it will not be removed.");
+          }
+        }
+        // Restoring saved bytes uses a fresh preview, not inferred ownership of edits.
+        return before;
       });
     }
     const files = paths.map((path, index): PlanFile => {
