@@ -56,6 +56,10 @@ describe("RuntimeHost", { timeout: 15_000 }, () => {
     await write("assistant_turn", "previous-assistant", { ...done });
     await write("tool_batch_planned", "previous-plan", { calls: done.toolCalls });
     await write("tool_execution_completed", "result", { callId: done.toolCalls[0]!.callId, ok: true, result: { ok: true, output: "persisted output" } });
+    const priorBackground = toolTurn("run_command", { command: "record only, never run", background: true });
+    await write("assistant_turn", "background-assistant", { ...priorBackground });
+    await write("tool_execution_completed", "prior-background", { callId: priorBackground.toolCalls[0]!.callId,
+      ok: true, result: { ok: true, output: "prior background launch", processId: "old-handle", pid: process.pid } });
     await write("context_compacted", "compaction", { input: [{ role: "developer", content: [{ type: "input_text", text: "fixture summary" }] }],
       summary: { text: "fixture summary" }, removedItems: 3 });
     const admitted = { version: 1, id: "new-input", sessionId, targetRunId: null, delivery: "follow_up", text: "current prompt",
@@ -76,6 +80,9 @@ describe("RuntimeHost", { timeout: 15_000 }, () => {
         expect(items).toContainEqual(expect.objectContaining({ kind: "tool", ok: true, text: "persisted output" }));
         expect(asObject(open.state).contextSummary).toBe("fixture summary");
         expect(items.filter(item => item.kind === "notice" && String(item.englishText).includes("not fully recorded"))).toHaveLength(1);
+        // The old journal intentionally names the living runner's PID. No
+        // operating-system operation on that PID may follow from this evidence.
+        expect(await host.request("session/processes", { sessionId })).toEqual({ processes: [] });
         expect(respond).not.toHaveBeenCalled();
       } finally { await host.shutdown(); }
     }

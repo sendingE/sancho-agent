@@ -87,7 +87,9 @@ claim about each product or provider.
   current input, saved tool results and compaction summaries in desktop
   snapshots and actual CLI invocation requests, separate parallel outcomes,
   malformed lines before and after planning, a late audit from a prior run,
-  and repeated reopen without re-execution.
+  and repeated reopen without re-execution. A synthetic launch record naming
+  a currently live numeric PID does not become a registered process in a new
+  Host. The test does not signal that PID or exercise a native adoption API.
 - An independent source review identified the missing run attribution and
   the boundary between terminal model context and desktop notices. A
   focused rerun passed 98 tests across seven suites, including the existing
