@@ -279,6 +279,74 @@ describe("RuntimeHost", { timeout: 15_000 }, () => {
       expect((complete.transcript as { kind: string; text: string }[]).filter(item => item.kind === "assistant" && item.text === "denied")).toHaveLength(1);
     } finally { await fixture.host.shutdown(); }
   });
+
+  it("ignores a stale stop without consuming the current turn's approval", async () => {
+    const fixture = await createFixture([finalTurn("first"), writeTurn("stop-fixture.txt"), finalTurn("denied")]);
+    try {
+      const sessionId = asObject(asObject(await fixture.host.request("session/create", {})).session).id;
+      const first = asObject(await fixture.host.request("turn/start", { sessionId, message: "first" }));
+      await waitForEvent(fixture.events, "turn/completed");
+      const second = asObject(await fixture.host.request("turn/start", { sessionId, message: "second" }));
+      const pending = asObject((await waitForEvent(fixture.events, "approval/requested")).params);
+      expect(second.runId).not.toBe(first.runId);
+      await expect(fixture.host.request("turn/cancel", { sessionId, runId: first.runId })).rejects.toThrow("Cannot cancel run");
+      await expect(fixture.host.request("approval/respond", { approvalId: pending.approvalId, choice: "deny" })).resolves.toMatchObject({ resolved: true });
+      expect(fixture.events.some(event => event.method === "turn/stop_result")).toBe(false);
+    } finally { await fixture.host.shutdown(); }
+  });
+
+  it.each(["turn/start", "turn/queue"])("does not admit an old %s request after Stop during preparation", async method => {
+    const fixture = await createFixture([finalTurn("new input")]);
+    let entered!: () => void, release!: () => void;
+    const preparing = new Promise<void>(resolve => { entered = resolve; });
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    try {
+      const sessionId = asObject(asObject(await fixture.host.request("session/create", {})).session).id;
+      const host = fixture.host as unknown as { contextInput: (...args: unknown[]) => Promise<unknown> };
+      const contextInput = host.contextInput.bind(host);
+      vi.spyOn(host, "contextInput").mockImplementationOnce(async (...args) => {
+        entered(); await blocked;
+        return contextInput(...args);
+      });
+      const response = fixture.host.request(method, { sessionId, message: "old" });
+      const rejected = expect(response).rejects.toMatchObject({ name: "AbortError" });
+      await preparing;
+      await expect(fixture.host.request("turn/cancel", { sessionId })).resolves.toMatchObject({ status: "no_active_work" });
+      release(); await rejected;
+      await expect(fixture.host.request("turn/start", { sessionId, message: "new" })).resolves.toMatchObject({ accepted: true });
+      await waitForEvent(fixture.events, "turn/completed");
+      expect(fixture.events.filter(event => event.method === "turn/started")).toHaveLength(1);
+      expect(fixture.events.some(event => event.method === "input/admitted")).toBe(false);
+    } finally { release(); await fixture.host.shutdown(); }
+  });
+
+  it("does not activate an already claimed session approval after Stop during its audit write", async () => {
+    const fixture = await createFixture([writeTurn("stop-fixture.txt")]);
+    let entered!: () => void, release!: () => void;
+    const writing = new Promise<void>(resolve => { entered = resolve; });
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    try {
+      const sessionId = asObject(asObject(await fixture.host.request("session/create", {})).session).id;
+      await fixture.host.request("session/permissions/set_preset", { sessionId, preset: "review" });
+      await fixture.host.request("turn/start", { sessionId, message: "fixture" });
+      const pending = asObject((await waitForEvent(fixture.events, "approval/requested")).params);
+      const append = FileEventJournal.prototype.append;
+      vi.spyOn(FileEventJournal.prototype, "append").mockImplementation(async function(record) {
+        if (record.type === "session_permissions_changed" && record.details.workspaceWrite === true) {
+          entered(); await blocked;
+        }
+        return append.call(this, record);
+      });
+      const claimed = fixture.host.request("approval/respond", { approvalId: pending.approvalId, choice: "session_workspace_write" });
+      await writing;
+      await expect(fixture.host.request("turn/cancel", { sessionId })).resolves.toMatchObject({ cancelled: true, status: "stopping" });
+      release(); await claimed;
+      const stop = asObject((await waitForEvent(fixture.events, "turn/stop_result")).params);
+      expect(stop).toMatchObject({ sessionId, outcome: "settled", pendingProcessIds: [] });
+      await expect(fixture.host.request("session/permissions/get", { sessionId })).resolves.toMatchObject({ workspaceWrite: false });
+      await expect(readFile(join(fixture.workspace, "stop-fixture.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+    } finally { release(); await fixture.host.shutdown(); }
+  });
   it("retains explicit title changes without model calls or rewriting existing history",async()=>{
     const fixture=await createFixture([finalTurn("done")]);const respond=vi.spyOn(ScriptedRuntimeProvider.prototype,"respond");
     try{

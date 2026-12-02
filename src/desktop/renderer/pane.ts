@@ -447,6 +447,23 @@ export class AgentPane {
   event(method: string, params: Record<string, unknown>): void {
     if (!this.opened) return;
     if (typeof params.sessionId === "string" && params.sessionId !== this.opened.session.id) return;
+    if (method === "turn/stop_result") {
+      // This is a diagnostic notice, never a live state replacement. A stale
+      // result must not mark a newer turn or summary stopped.
+      const state = this.opened.state;
+      if ((state.activeRunId && state.activeRunId !== params.runId)
+        || (state.activeCompactionId && state.activeCompactionId !== params.operationId)) return;
+      if (params.outcome === "unconfirmed" || params.outcome === "failed") {
+        const processIds = Array.isArray(params.pendingProcessIds)
+          ? params.pendingProcessIds.filter(id => typeof id === "string" && /^process-\d+$/.test(id)).join(", ")
+          : "";
+        const message = params.outcome === "unconfirmed"
+          ? t("Stop requested. Local completion is not yet confirmed.", "已请求停止，尚未确认本地执行退出。")
+          : t("Local stop or cleanup could not be confirmed.", "无法确认本地执行或清理已结束。");
+        this.message("status", processIds ? `${message} ${t("Still tracked:", "仍在跟踪：")} ${processIds}` : message);
+      }
+      return;
+    }
     const runScoped = ["turn/model_attempt", "turn/text_delta", "tool/call", "tool/result", "turn/completed", "turn/failed", "turn/aborted"].includes(method);
     if (runScoped && typeof params.runId === "string" && params.runId !== this.opened.state.activeRunId) return;
     if (method === "session/compaction" || method === "session/operation_error") {

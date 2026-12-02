@@ -161,9 +161,10 @@ export class SessionController {
     });
   }
 
-  async beginRun(runId: string, message: string, images?: UserImage[], presentation?: UserInputPresentation): Promise<void> {
+  async beginRun(runId: string, message: string, images?: UserImage[], presentation?: UserInputPresentation, validate?: () => void): Promise<void> {
     await this.initialize();
     await this.enqueueMutation(async () => {
+      validate?.();
       this.assertWritable();
       if (this.state.activeRunId || this.state.activeCompactionId) throw new Error("Session already has an active operation.");
       const text = message.trim();
@@ -195,9 +196,10 @@ export class SessionController {
     });
   }
 
-  async beginNextOperation(runId: string): Promise<QueuedOperation | undefined> {
+  async beginNextOperation(runId: string, validate?: () => void): Promise<QueuedOperation | undefined> {
     await this.initialize();
     return this.enqueueMutation(async () => {
+      validate?.();
       this.assertWritable();
       if (this.state.queuePaused) return undefined;
       if (this.state.activeRunId || this.state.activeCompactionId) throw new Error("Session already has an active operation.");
@@ -226,9 +228,12 @@ export class SessionController {
     });
   }
 
-  async setQueuePaused(paused: boolean): Promise<void> {
+  async setQueuePaused(paused: boolean, validate?: () => void): Promise<void> {
     await this.initialize();
-    await this.enqueueMutation(() => this.commit(paused ? "queue_paused" : "queue_resumed", {}));
+    await this.enqueueMutation(() => {
+      validate?.();
+      return this.commit(paused ? "queue_paused" : "queue_resumed", {});
+    });
   }
 
   async invalidateCompactions(): Promise<void> {

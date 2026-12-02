@@ -608,17 +608,19 @@ export class RuntimeHost {
   async shutdown(): Promise<void> {
     if (this.closed) { await Promise.allSettled([...this.runTasks]); return; }
     this.closed = true;
-    await this.backupControl.maintenance.close();
-    await this.maintenanceStarted;
-    await this.storage.maintenance.close();
     this.credentials.close();
     this.loginController?.abort();
     for (const approval of this.approvals.values()) approval.resolve(false);
     this.approvals.clear();
-    for (const session of this.sessions.values()) {
+    const leaseCleanup = Promise.allSettled([...this.sessions.values()].map(session => {
       session.permissions.revoke();
       session.loop.cancel(undefined, "Runtime Host shut down.", "host_shutdown");
-    }
+      return session.loop.revokeProcessLeases();
+    }));
+    await this.backupControl.maintenance.close();
+    await this.maintenanceStarted;
+    await this.storage.maintenance.close();
+    await leaseCleanup;
     await Promise.allSettled([...this.runTasks]);
     await Promise.all([...this.sessions.values()].map((session) => session.loop.dispose()));
     await this.mcp.closeAll();
@@ -923,7 +925,9 @@ export class RuntimeHost {
     const session = this.requiredSession(values);
     const persistenceError = session.loop.state().persistenceError;
     if (persistenceError) throw new JsonRpcError(-32020, persistenceError.message, persistenceError);
+    const stillCurrent = session.loop.captureInputAdmission();
     const { message, images, presentation } = await this.contextInput(values, session);
+    stillCurrent();
     signal?.throwIfAborted();
     if (session.loop.isRunning) throw new JsonRpcError(-32010, "Session is already running; steer or queue the message.");
     let resolveAdmission!: (runId: string | null) => void;
@@ -946,7 +950,9 @@ export class RuntimeHost {
   private async steerTurn(params: unknown): Promise<unknown> {
     const values = objectParams(params);
     const session = this.requiredSession(values);
+    const stillCurrent = session.loop.captureInputAdmission();
     const { message, images, presentation } = await this.contextInput(values, session);
+    stillCurrent();
     const runId = requiredString(values.runId, "runId");
     const admission = await session.loop.steer(message, runId, { images, ...(presentation ? { presentation } : {}) });
     this.emit("input/admitted", { sessionId: session.loop.sessionId, message, images, presentation, ...admission });
@@ -957,7 +963,9 @@ export class RuntimeHost {
   private async queueTurn(params: unknown): Promise<unknown> {
     const values = objectParams(params);
     const session = this.requiredSession(values);
+    const stillCurrent = session.loop.captureInputAdmission();
     const { message, images, presentation } = await this.contextInput(values, session);
+    stillCurrent();
     const admission = await session.loop.enqueue(message, { images, ...(presentation ? { presentation } : {}) });
     this.emit("input/admitted", { sessionId: session.loop.sessionId, message, images, presentation, ...admission });
     this.publishLocalTitle(session);
@@ -969,10 +977,19 @@ export class RuntimeHost {
     const values = objectParams(params);
     const session = this.requiredSession(values);
     const runId = optionalString(values.runId) ?? session.loop.activeRunId;
-    this.resolveApprovalsForSession(session.loop.sessionId, false);
+    const operationId = session.loop.state().activeCompactionId;
+    const alreadyStopping = session.activity?.phase === "stopping";
     const cancelled = session.loop.cancel(runId);
-    if (cancelled && runId && this.team) this.trackTask(this.team.cancelForParentRun(session.loop.sessionId, runId));
-    return { cancelled, runId };
+    if (cancelled) this.resolveApprovalsForSession(session.loop.sessionId, false);
+    if (cancelled && !alreadyStopping) {
+      if (session.loop.isRunning && session.activity?.phase !== "stopping") this.runEvents(session).onActivity?.({ phase: "stopping" });
+      if (runId && this.team) this.trackTask(this.team.cancelForParentRun(session.loop.sessionId, runId));
+      const observation = session.loop.observeRequestedStop();
+      this.trackTask(observation.then(result => {
+        this.emit("turn/stop_result", { sessionId: session.loop.sessionId, runId: runId ?? null, operationId, ...result });
+      }));
+    }
+    return { cancelled, runId, status: !cancelled ? "no_active_work" : session.loop.isRunning ? "stopping" : "pausing_queue" };
   }
 
   private async prepareTeamChild(request: TeamChildRequest): Promise<void> {

@@ -5,7 +5,7 @@ import { createInterface, type Interface } from "node:readline/promises";
 import { safeDiagnostic } from "../security/log-redaction.js";
 import type { SessionPermissionPreset } from "../security/approval.js";
 import type { Readable, Writable } from "node:stream";
-import { AgentLoop } from "../core/agent-loop.js";
+import { AgentLoop, type SubmitInputOptions } from "../core/agent-loop.js";
 import type { AgentActivity, ToolCall, ToolExecutionResult } from "../core/types.js";
 import { NoActiveRunError, RunMismatchError } from "../runtime/input-inbox.js";
 import {
@@ -152,6 +152,16 @@ export class TerminalUi {
     let closing = false;
     let terminating = false;
     let taskFailure: unknown;
+    let stopObservation: Promise<unknown> | undefined;
+
+    const enqueue = async (text: string, options?: SubmitInputOptions) => {
+      try { return await loop.enqueue(text, options); }
+      catch (error) {
+        if (!(error instanceof Error && error.name === "AbortError")) throw error;
+        this.output.write(`${yellow("!")} ${formatError(error)}\n\n`);
+        return undefined;
+      }
+    };
 
     const startTask = (operation: () => Promise<{ text: string } | undefined>) => {
       if (activeTask || closing) return;
@@ -174,11 +184,27 @@ export class TerminalUi {
       activeTask = task;
     };
 
+    const requestStop = (): boolean => {
+      if (!loop.cancel()) return false;
+      this.showStopping();
+      if (!stopObservation) {
+        stopObservation = loop.observeRequestedStop().then(result => {
+          if (closing || result.outcome === "settled") return;
+          const message = result.outcome === "unconfirmed"
+            ? "Stop requested. Local completion is not yet confirmed."
+            : "Local stop or cleanup could not be confirmed.";
+          const tracked = result.pendingProcessIds.length ? ` Still tracked: ${result.pendingProcessIds.join(", ")}` : "";
+          this.output.write(`\n${yellow("■")} ${message}${tracked}\n\n`);
+        }).finally(() => { stopObservation = undefined; });
+      }
+      return true;
+    };
     const interrupt = () => {
       if (loop.isRunning) {
         router.resolveApproval(false);
-        if (loop.cancel()) this.showStopping();
+        requestStop();
       } else {
+        loop.cancel();
         closing = true;
         router.close();
       }
@@ -213,8 +239,7 @@ export class TerminalUi {
         }
         if (trimmed === "/cancel") {
           router.resolveApproval(false);
-          if (loop.cancel()) this.showStopping();
-          else this.output.write(`${dim("No active run to cancel.")}\n\n`);
+          if (!requestStop()) this.output.write(`${dim("No active run to cancel.")}\n\n`);
           continue;
         }
         if (trimmed === "/pending") {
@@ -242,11 +267,13 @@ export class TerminalUi {
             this.output.write(`${red("✗")} /queue requires a message.\n\n`);
             continue;
           }
-          const admission = await loop.enqueue(queued);
+          const admission = await enqueue(queued);
+          if (!admission) continue;
           this.output.write(`${yellow("↳")} Queued for the next run ${dim(shortId(admission.messageId))}\n\n`);
           if (!loop.isRunning && !loop.state().queuePaused) startTask(() => loop.runQueued(this.agentEvents()));
           continue;
         }
+        const stillCurrent = loop.captureInputAdmission();
         let runText = trimmed;
         let runPresentation: import("../runtime/types.js").UserInputPresentation | undefined;
         if (trimmed === "/skill" || trimmed === "/skill:" || /^\/skill(?:\s+|:)/.test(trimmed)) {
@@ -256,6 +283,7 @@ export class TerminalUi {
           }
           try {
             const expanded = await this.skills.expandSlashCommand(trimmed, cwd);
+            stillCurrent();
             if (expanded.invoked) {
               runText = expanded.expandedMessage;
               runPresentation = { text: trimmed, contextClipIds: [] };
@@ -298,8 +326,18 @@ export class TerminalUi {
               `${cyan("↳")} Steering accepted; it will apply at the next model/tool boundary (after automatic compaction, before the next model request) ${dim(shortId(admission.messageId))}\n\n`,
             );
           } catch (error) {
+            if (error instanceof Error && error.name === "AbortError") {
+              this.output.write(`${yellow("!")} ${formatError(error)}\n\n`);
+              continue;
+            }
             if (!(error instanceof NoActiveRunError) && !(error instanceof RunMismatchError)) throw error;
-            const admission = await loop.enqueue(runText, runPresentation ? { presentation: runPresentation } : {});
+            try { stillCurrent(); }
+            catch (stale) {
+              this.output.write(`${yellow("!")} ${formatError(stale)}\n\n`);
+              continue;
+            }
+            const admission = await enqueue(runText, runPresentation ? { presentation: runPresentation } : {});
+            if (!admission) continue;
             this.output.write(
               `${yellow("↳")} The run just ended; queued for the next run ${dim(shortId(admission.messageId))}\n\n`,
             );
@@ -309,7 +347,8 @@ export class TerminalUi {
         }
 
         if (loop.isRunning || activeTask || loop.state().queuePaused) {
-          const admission = await loop.enqueue(runText, runPresentation ? { presentation: runPresentation } : {});
+          const admission = await enqueue(runText, runPresentation ? { presentation: runPresentation } : {});
+          if (!admission) continue;
           const label = loop.state().queuePaused || this.lastActivity?.phase === "stopping"
             ? "The queue is paused. The message was kept. Use /resume-queue to continue."
             : loop.state().activeCompactionId
@@ -425,6 +464,7 @@ export class TerminalUi {
       case "/stop":
         if (arguments_.length) { this.output.write("Usage: /stop (stop this session's background processes)\n\n"); return true; }
         try {
+          this.output.write(`${dim("Checking this session's background processes…")}\n`);
           const stopped = await loop.stopBackgroundProcesses();
           this.output.write(stopped ? `Stopped ${stopped} background processes.\n\n` : "There are no registered background processes to stop in this session.\n\n");
         } catch (error) { this.output.write(`${red("✗")} ${formatError(error)}\n\n`); }
