@@ -12,4 +12,6 @@ pnpm test
 
 Use Apple Silicon/macOS 15 for native sandbox and desktop checks, with Rust/Cargo installed. On Linux, test the portable code paths. UI tests are disabled by default and must use `node scripts/run-desktop-ui-test.mjs --visible <test-script>` during an explicitly arranged interactive session. Native clipboard tests run only on dedicated CI. Keep test windows and synthetic data separate from personal App data.
 
+Pull requests targeting `main` run Ubuntu on ordinary updates. Before merging changes that affect macOS, ask a maintainer to apply `macos-premerge` and verify that the Mac check passed for the current merge candidate. See [source check cadence](docs/source-check-cadence.md) for when to request it and what to rerun.
+
 Use [private vulnerability reporting](SECURITY.md) for security issues.

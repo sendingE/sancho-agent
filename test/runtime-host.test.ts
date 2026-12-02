@@ -10,6 +10,7 @@ import type { ProviderRequest, ProviderTurn, ToolCall } from "../src/core/types.
 import type { ModelCatalog } from "../src/providers/model-catalog-store.js";
 import { RuntimeHost, type RuntimeHostProvider } from "../src/runtime-host/host.js";
 import { FileEventJournal } from "../src/runtime/event-journal.js";
+import { ProviderError } from "../src/runtime/provider-error.js";
 import { MxcExecutor } from "../src/sandbox/mxc-executor.js";
 import { JsonRpcError, errorResponse, parseJsonRpcLine } from "../src/runtime-host/protocol.js";
 
@@ -223,6 +224,40 @@ describe("RuntimeHost", { timeout: 15_000 }, () => {
       try { expect(asObject(asObject(await other.host.request("initialize", {})).server).runtimeId).not.toBe(asObject(initial.server).runtimeId); }
       finally { await other.host.shutdown(); }
     } finally { finish?.(finalTurn("AB")); await fixture.host.shutdown(); }
+  });
+
+  it("reattaches a failed preview only during its retry, without persisting or forwarding it", async () => {
+    const fixture = await createFixture([]);
+    let finish!: (turn: ProviderTurn) => void;
+    const respond = vi.spyOn(ScriptedRuntimeProvider.prototype, "respond").mockImplementationOnce(async (_request, onDelta) => {
+      onDelta?.('failed-draft password="synthetic-marker"');
+      throw new ProviderError("Synthetic model failure", { status: 503 });
+    }).mockImplementationOnce(async (_request, onDelta) => {
+      onDelta?.("replacement");
+      return new Promise(resolve => { finish = resolve; });
+    });
+    try {
+      const created = asObject(await fixture.host.request("session/create", {})), sessionId = String(asObject(created.session).id);
+      await fixture.host.request("turn/start", { sessionId, message: "fixture user" });
+      await vi.waitFor(() => expect(finish).toBeTypeOf("function"), { timeout: 2000 });
+      const recovered = asObject(await fixture.host.request("session/open", { sessionId }));
+      expect(recovered.streamingText).toBe("replacement");
+      expect(recovered.failedAttempt).toMatchObject({ runId: asObject(recovered.state).activeRunId, text: 'failed-draft password="[REDACTED]"' });
+      const live = fixture.events.filter(event => event.method === "turn/model_attempt")
+        .map(event => asObject(event.params)).find(event => event.phase === "failed");
+      expect(live?.failedAttempt).toEqual(recovered.failedAttempt);
+      expect(respond).toHaveBeenCalledTimes(2);
+      expect(JSON.stringify(respond.mock.calls[1]?.[0]?.input)).not.toContain("failed-draft");
+      const other = asObject(await fixture.host.request("session/create", {}));
+      expect(other).not.toHaveProperty("failedAttempt");
+      finish(finalTurn("replacement"));
+      await waitForEvent(fixture.events, "turn/completed");
+      const ended = asObject(await fixture.host.request("session/open", { sessionId }));
+      expect(ended).not.toHaveProperty("failedAttempt");
+      expect(JSON.stringify(ended.transcript)).not.toContain("failed-draft");
+      expect(await readFile(join(fixture.workspace, "..", "home", "sessions", `${sessionId}.jsonl`), "utf8"))
+        .not.toContain("failed-draft");
+    } finally { finish?.(finalTurn("replacement")); await fixture.host.shutdown(); }
   });
 
   it("A07 restores only still-pending approval IDs and never approves through session/open", async () => {
