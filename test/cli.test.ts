@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
@@ -8,6 +8,8 @@ import { OpenAiSignIn } from "../src/auth/openai-sign-in.js";
 import { SettingsStore } from "../src/config/settings-store.js";
 import type { ProviderRequest, ProviderTurn } from "../src/core/types.js";
 import { ProviderConnections } from "../src/providers/connections.js";
+import { FileEventJournal } from "../src/runtime/event-journal.js";
+import type { AgentJournalEventType } from "../src/runtime/types.js";
 import { TerminalUi } from "../src/ui/terminal-ui.js";
 
 afterEach(() => {
@@ -191,6 +193,48 @@ describe("CLI argument parsing", () => {
     expect(create).toHaveBeenLastCalledWith("openai", "gpt-6-luna", undefined, undefined, true);
     await expect(main([...resume, "--provider", "chatgpt", "--long-context"])).rejects.toBe(stop);
     expect(create).toHaveBeenLastCalledWith("chatgpt", "gpt-6.2-sol", undefined, undefined, false);
+  });
+
+  it("reuses legacy and current JSONL context in CLI requests without replaying tools", async () => {
+    const home = await mkdtemp(join(tmpdir(), "sancho-cli-reopen-"));
+    const cwd = join(home, "workspace");
+    await mkdir(cwd);
+    vi.stubEnv("SANCHO_HOME", home);
+    vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    vi.spyOn(ProviderConnections.prototype, "verifyConnected").mockResolvedValue(undefined);
+    const respond = vi.fn<(request: ProviderRequest) => Promise<ProviderTurn>>()
+      .mockResolvedValue({ text: "fixture answer", outputItems: [], toolCalls: [] });
+    vi.spyOn(ProviderConnections.prototype, "create").mockReturnValue({ model: "fixture", reasoningEffort: undefined,
+      setModel: vi.fn(), setReasoningEffort: vi.fn(), listModels: vi.fn(), respond });
+    const sessionId = "cli-reopen";
+    const journal = new FileEventJournal({ sessionId, directory: join(home, "sessions") });
+    const append = (type: AgentJournalEventType, details: Record<string, unknown>) => journal.append({
+      version: 1, id: type, sessionId, type, timestamp: new Date().toISOString(), details,
+    });
+
+    try {
+      await append("session_started", { cwd: await realpath(cwd) });
+      await append("context_compacted", { input: [{ role: "developer", content: [{ type: "input_text", text: "fixture summary" }] }],
+        summary: { text: "fixture summary" }, removedItems: 1 });
+      await append("user_message", { message: "legacy retained prompt" });
+      const call = { callId: "previous-read", name: "read_file", rawArguments: "{}", arguments: {} };
+      await append("assistant_turn", { outputItems: [{ type: "function_call", call_id: call.callId, name: call.name, arguments: "{}" }],
+        toolCalls: [call], text: "" });
+      await append("tool_execution_completed", { callId: call.callId, ok: true, result: { ok: true, output: "recorded result" } });
+      for (const prompt of ["first new prompt", "second new prompt"]) {
+        await main(["run", prompt, "--cwd", cwd, "--session", sessionId]);
+      }
+      expect(respond.mock.calls).toHaveLength(2);
+      for (const [request] of respond.mock.calls) {
+        expect(request.input.filter(item => JSON.stringify(item).includes("legacy retained prompt"))).toHaveLength(1);
+        expect(request.input.filter(item => JSON.stringify(item).includes("fixture summary"))).toHaveLength(1);
+        expect(request.input).toContainEqual(expect.objectContaining({ type: "function_call", call_id: call.callId }));
+        expect(request.input).toContainEqual(expect.objectContaining({ type: "function_call_output", call_id: call.callId,
+          output: expect.stringContaining("recorded result") }));
+      }
+      expect(respond.mock.calls[1]![0].input.filter(item => JSON.stringify(item).includes("first new prompt"))).toHaveLength(1);
+      expect((await journal.read()).filter(event => event.type === "tool_execution_completed")).toHaveLength(1);
+    } finally { await rm(home, { recursive: true, force: true }); }
   });
 
   it("inherits the new-session default and gives explicit CLI options precedence", async () => {
