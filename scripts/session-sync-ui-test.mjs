@@ -3,6 +3,7 @@ import "./desktop-test-guard.mjs";
 // selects an offline provider; IPC delays/injected stale messages model races.
 import { app, BrowserWindow, ipcMain } from 'electron';
 import childProcess from 'node:child_process';
+import { once } from 'node:events';
 import { syncBuiltinESMExports } from 'node:module';
 import { createInterface } from 'node:readline';
 import { mkdtemp, mkdir, writeFile, realpath } from 'node:fs/promises';
@@ -75,6 +76,28 @@ async function main() {
   await rpc('test/tool'); await until(() => events.some(e => e.method === 'approval/requested'));
   await until(() => js("document.querySelectorAll('.approval-card').length===2"));
   const approval = events.find(e => e.method === 'approval/requested').params;
+  const paneState = () => js("[...document.querySelectorAll('.agent-pane')].map(p=>({id:p.dataset.paneId,draft:p.querySelector('.pane-prompt').value,approvalId:p.querySelector('.approval-card')?.dataset.approvalId}))");
+  const beforeCrash = await paneState(), originalHost = child, originalWindowId = window.id;
+  assert.deepEqual(beforeCrash.map(pane => pane.id), [first.id, second.id]);
+  assert.deepEqual(beforeCrash.map(pane => pane.draft), ['left saved draft', 'right saved draft']);
+  const callsBeforeCrash = (await rpc('test/state')).calls;
+  const requestsBeforeCrash = requests.length;
+  const gone = once(window.webContents, 'render-process-gone');
+  const workbenchLoaded = once(window.webContents, 'did-finish-load');
+  window.webContents.forcefullyCrashRenderer();
+  const [, details] = await gone;
+  assert.match(details.reason, /^(crashed|killed)$/);
+  // Main must reload the workbench itself; do not call reload() from the test.
+  await workbenchLoaded;
+  await until(ready);
+  assert.deepEqual(BrowserWindow.getAllWindows().map(item => item.id), [originalWindowId]);
+  assert.equal(child, originalHost);
+  assert.equal(child.exitCode, null);
+  assert.deepEqual((await paneState()).map(pane => pane.approvalId), [approval.approvalId, approval.approvalId]);
+  assert.deepEqual(await paneState(), beforeCrash);
+  assert.equal((await rpc('test/state')).calls, callsBeforeCrash);
+  assert.deepEqual(requests.slice(requestsBeforeCrash).filter(method => method === 'turn/start' || method === 'approval/respond'), []);
+  checks.push('real renderer crash: Main reloads the same workbench; original Host, panes, drafts and pending approval survive; no new model call or approval');
   hold = true;
   window.webContents.send('sancho:notification', { method: 'turn/context_budget', params: { sessionId: 'a07-session', sync: { ...approval.sync, sequence: approval.sync.sequence + 2 }, budget: {} } });
   await until(() => held.length === 2);
