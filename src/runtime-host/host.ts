@@ -1738,8 +1738,20 @@ function transcriptFromRecords(records: readonly AgentJournalRecord[]): Transcri
         admitted.add(input.id);
         items.push({ id: `input-${input.id}`, kind: "user", timestamp: record.timestamp, text: input.text, ...(presentationFrom(input.presentation) ? { presentation: presentationFrom(input.presentation)! } : {}), ...(Array.isArray(input.images) ? { images: input.images as UserImage[] } : {}) });
       }
+    } else if (record.type === "session_recovered" && Array.isArray(record.details.outputs)) {
+      const outcomes = record.details.outputs.map(asObject);
+      if (outcomes.some(output => ["unknown", "reported_success", "background_started"].includes(String(output?.outcome)))) {
+        items.push({ id: record.id, kind: "notice", timestamp: record.timestamp,
+          text: "上次执行有未完整记录的工具结果。请先核对实际结果，再决定是否重试。",
+          englishText: "Some tool results from the previous run were not fully recorded. Check the actual results before retrying." });
+      }
     } else if (record.type === "input_cancelled") {
       items.push({ id: record.id, kind: "notice", timestamp: record.timestamp, text: "一条排队输入已取消，未继续执行。", englishText: "A queued message was cancelled and did not run." });
+    } else if (record.type === "user_message") {
+      // Legacy and embedded writers can use this event instead of the input
+      // inbox. Replay already includes it in model context; display it too.
+      const text = optionalString(record.details.message);
+      if (text) items.push({ id: record.id, kind: "user", timestamp: record.timestamp, text });
     } else if (record.type === "run_started") {
       if (typeof record.details.inputId === "string" && admitted.has(record.details.inputId)) continue;
       const text = optionalString(record.details.message);
