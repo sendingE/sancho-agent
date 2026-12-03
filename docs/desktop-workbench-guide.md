@@ -37,6 +37,8 @@ The approval modes are Manual, Auto edit, Auto, and Allow all. Allow all skips r
 
 See [local data and network activity](privacy.md) for how model requests, file backups, and the Context Tray handle data.
 
+To recover selected files from a Workspace Backup, close the workspace and use [preview and restore in the standalone CLI](workspace-restore.md). This does not rewind the chat or reset Git.
+
 ## Extensions
 
 Open **Extensions** in the toolbar. The **Skills** tab shows each skill's source and status. Select a skill to preview it, toggle availability, or insert `/skill <name>` into the composer. Review project entries before selecting **Trust workspace extensions**.

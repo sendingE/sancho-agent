@@ -23,7 +23,8 @@ export interface BackupCleanupPlan { version: 1; pending: boolean; at: string; r
 
 /** No shell, inherited Git overrides, hooks, filters, checkout, or user-index writes. */
 export async function backupGit(args: string[], cwd: string, signal?: AbortSignal, input?: Buffer | Readable,
-  overrides: Record<string, string> = {}, isolated = false, acceptedExitCodes: readonly number[] = [0]): Promise<Buffer> {
+  overrides: Record<string, string> = {}, isolated = false, acceptedExitCodes: readonly number[] = [0],
+  stdoutLimit = Number.POSITIVE_INFINITY): Promise<Buffer> {
   signal?.throwIfAborted();
   const env = Object.fromEntries(Object.entries(process.env).filter(([key, value]) => value !== undefined && !key.startsWith("GIT_"))) as Record<string, string>;
   Object.assign(env, { GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C", ...overrides });
@@ -32,8 +33,12 @@ export async function backupGit(args: string[], cwd: string, signal?: AbortSigna
     "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.hooksPath=/dev/null",
     "-c", "gc.auto=0", "-c", "maintenance.auto=false", ...args,
   ], { cwd, env, stdio: ["pipe", "pipe", "pipe"], ...(signal ? { signal } : {}) });
-  const chunks: Buffer[] = []; let stderr = "";
-  child.stdout.on("data", (chunk: Buffer) => chunks.push(chunk));
+  const chunks: Buffer[] = []; let stderr = "", bytes = 0, overflow = false;
+  child.stdout.on("data", (chunk: Buffer) => {
+    bytes += chunk.length;
+    if (bytes <= stdoutLimit) chunks.push(chunk);
+    else if (!overflow) { overflow = true; child.kill(); }
+  });
   child.stderr.on("data", (chunk: Buffer) => { if (stderr.length < 4096) stderr += chunk.toString(); });
   const completion = new Promise<void>((done, reject) => {
     child.once("error", reject);
@@ -42,6 +47,7 @@ export async function backupGit(args: string[], cwd: string, signal?: AbortSigna
   const sent = pipeline(input instanceof Readable ? input : Readable.from(input ? [input] : []), child.stdin);
   const results = await Promise.allSettled([completion, sent]);
   signal?.throwIfAborted();
+  if (overflow) throw new Error("Git backup output exceeded the restore read limit.");
   for (const result of results) if (result.status === "rejected") throw result.reason;
   return Buffer.concat(chunks);
 }
