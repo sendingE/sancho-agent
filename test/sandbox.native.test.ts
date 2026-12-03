@@ -8,6 +8,7 @@ import { createInterface } from "node:readline";
 import { rootCertificates } from "node:tls";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { FileEventJournal } from "../src/runtime/event-journal.js";
 import { MxcExecutor, shellQuote } from "../src/sandbox/mxc-executor.js";
 
 const roots: string[] = [], executors: MxcExecutor[] = [];
@@ -37,6 +38,33 @@ describe.skipIf(process.platform !== "darwin")("real MXC Seatbelt boundary (no m
     expect((await f.execute(`cat ${shellQuote(join(f.home, "auth.json"))}`)).ok).toBe(false);
     expect((await f.execute("cat .env")).ok).toBe(false);
   });
+  it("keeps the runtime-owned journal outside a writable worker's filesystem scope", async () => {
+    const f = await fixture();
+    const directory = join(f.home, "sessions");
+    const sessionId = "isolation-fixture";
+    const journal = new FileEventJournal({ directory, sessionId });
+    const record = { version: 1 as const, sessionId, id: "fixture", type: "session_started" as const,
+      timestamp: new Date().toISOString(), details: { cwd: f.cwd } };
+    await journal.append(record);
+    const original = await readFile(journal.filePath, "utf8");
+    await symlink(directory, join(f.cwd, "external-directory"));
+    const target = shellQuote(journal.filePath);
+    expect((await f.execute("printf allowed > workspace-marker.txt")).ok).toBe(true);
+    expect(await readFile(join(f.cwd, "workspace-marker.txt"), "utf8")).toBe("allowed");
+    for (const command of [
+      `cat ${target}`,
+      `printf denied >> ${target}`,
+      `/bin/rm ${target}`,
+      `/bin/mv ${shellQuote(directory)} ${shellQuote(join(f.home, "relocated"))}`,
+      `printf denied >> ${shellQuote(`external-directory/${sessionId}.jsonl`)}`,
+    ]) {
+      expect((await f.execute(command)).ok).toBe(false);
+      expect(await readFile(journal.filePath, "utf8")).toBe(original);
+    }
+    const next = { ...record, id: "host-append", timestamp: new Date().toISOString() };
+    await journal.append(next);
+    expect(await journal.read()).toEqual([record, next]);
+  }, 20_000);
   it("denies creating protected metadata and following an external writable symlink", async () => {
     const f = await fixture();
     expect((await f.execute("mkdir .git")).ok).toBe(false);
