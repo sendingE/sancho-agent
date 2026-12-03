@@ -195,6 +195,7 @@ function receiveLayout(value: DesktopSnapshot): void {
           if (composerCommand?.name === "stop") {
             try {
               if (composerCommand.arguments) throw new Error(translate("Usage: /stop. It takes no arguments and stops background processes registered to this session.", "用法：/stop（不接受参数，只停止本会话已登记的后台程序）"));
+              contextNotice(translate("Checking this session's background processes…", "正在检查本会话的后台程序…"));
               const result = await window.sancho.request("session/processes/stop_background", { sessionId }) as { stopped: number };
               const count = result.stopped;
               contextNotice(count ? translate(`Stopped ${count} background ${count === 1 ? "process" : "processes"}. The current conversation will continue.`, `已停止 ${count} 个后台程序；当前对话继续。`) : translate("This session has no registered background processes to stop.", "本会话没有可停止的已登记后台程序。"));

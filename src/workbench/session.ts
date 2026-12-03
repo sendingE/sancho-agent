@@ -30,12 +30,20 @@ export interface TranscriptItem {
   arguments?: unknown;
 }
 
+export interface FailedAttemptPreview {
+  readonly runId: string;
+  readonly attemptId: string;
+  readonly text: string;
+  readonly truncated: boolean;
+}
+
 export interface OpenSession {
   sync?: SessionSyncPoint;
   session: SessionSummary;
   state: { activeRunId: string | null; phase: string; persistenceError?: JournalFailureInfo; activeCompactionId?: string | null; compactions?: CompactionRequest[]; queuePaused?: boolean };
   transcript: TranscriptItem[];
   streamingText?: string;
+  failedAttempt?: FailedAttemptPreview;
   config: { provider?: string; model: string; reasoningEffort: string | null; longContext?: boolean };
   permissions?: SessionPermissions;
   pendingApprovals?: ApprovalRequest[];

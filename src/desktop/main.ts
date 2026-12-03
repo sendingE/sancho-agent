@@ -43,6 +43,7 @@ import { safeWebUrl } from "./web-link.js";
 import { clearAdmittedDraft, type DraftSnapshot } from "./draft-state.js";
 import { ShortcutController, parseKeyboardSettings, validateKeyboardSettings, canonicalKey, shortcutInputForKey, ownsCopyShortcut, type ShortcutInput } from "./shortcuts.js";
 import { CopyBufferStore, type CopyBuffer } from "./copy-buffer-store.js";
+import { RendererRecovery } from "./renderer-recovery.js";
 import { activatePane, applyLayout, cycleLayout, orderedPanes, rotatePanes, selectPane, spreadPane, swapPanes, type LayoutName, type PaneDirection } from "./pane-layout.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -212,6 +213,7 @@ function createBrowserWindow(nativeWindow: NativeWindowState): void {
   });
   browserWindows.set(nativeWindow.id, window);
   installShortcutCapture(window, nativeWindow.id);
+  installRendererRecovery(window, nativeWindow.id);
   contextReady.delete(nativeWindow.id);
   window.once("ready-to-show", () => window.show());
   window.on("focus", () => {
@@ -251,6 +253,39 @@ function createBrowserWindow(nativeWindow: NativeWindowState): void {
 function loadWorkbenchRenderer(window: BrowserWindow, id: string): Promise<void> {
   contextReady.delete(id);
   return window.loadFile(join(__dirname, "renderer", "index.html"), { query: { sanchoWindowId: id, lang: language } });
+}
+
+function installRendererRecovery(window: BrowserWindow, id: string): void {
+  const contents = window.webContents;
+  const current = () => !quitting && !window.isDestroyed() && !contents.isDestroyed() && browserWindows.get(id) === window;
+  const recovery = new RendererRecovery({
+    runtime: () => runtime.recoveryIdentity(),
+    current,
+    reload: () => loadWorkbenchRenderer(window, id),
+    fallback: async state => {
+      if (!current()) return false;
+      const canRetry = state === "retry";
+      const { response } = await dialog.showMessageBox(window, {
+        type: "warning",
+        message: t("The Sancho workbench could not recover.", "Sancho 工作台未能恢复。"),
+        detail: state === "runtime-gone"
+          ? t("The original runtime is no longer available. Restart Sancho when ready. Tasks are not restarted automatically.", "原运行服务已不可用。准备好后请重启 Sancho；任务不会自动重新执行。")
+          : t("Only the view can be reloaded here. This does not send your draft or run a task again.", "这里只能重新加载界面，不会发送草稿或重新执行任务。"),
+        buttons: canRetry ? [t("Dismiss", "关闭提示"), t("Reload workbench", "重新加载工作台")] : [t("Dismiss", "关闭提示")],
+        defaultId: 0, cancelId: 0, noLink: true,
+      });
+      return canRetry && response === 1;
+    },
+  });
+  contents.on("render-process-gone", (_event, details) => {
+    // An intentional language switch may already be replacing the renderer.
+    // Capture the child before waiting, so the crash cannot recover to a new Host.
+    const owner = runtime.recoveryIdentity();
+    void languageChange.then(() => {
+      if (!current() || !contents.isCrashed()) return;
+      return recovery.recover(details.reason, owner);
+    }).catch(() => { process.stderr.write("[desktop] Workbench recovery could not be shown.\n"); });
+  });
 }
 
 function loadContextRenderer(window: BrowserWindow): Promise<void> {

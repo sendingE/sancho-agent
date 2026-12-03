@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { resolveSanchoHome } from "../auth/store.js";
-import { assertId, atomicWrite, digest, ensureDirectory, missing, names, readRegular, safePath, withFileLock } from "../storage/files.js";
+import { assertId, atomicWrite, digest, ensureDirectory, leaseWorkspace, missing, names, readRegular, safePath, withFileLock } from "../storage/files.js";
 
 export type BackupMode = "auto" | "on" | "off";
 export interface BackupStatus { workspace: string; mode: BackupMode; enabled: boolean; gitManaged: boolean | null; directory: string }
@@ -23,7 +23,8 @@ export interface BackupCleanupPlan { version: 1; pending: boolean; at: string; r
 
 /** No shell, inherited Git overrides, hooks, filters, checkout, or user-index writes. */
 export async function backupGit(args: string[], cwd: string, signal?: AbortSignal, input?: Buffer | Readable,
-  overrides: Record<string, string> = {}, isolated = false, acceptedExitCodes: readonly number[] = [0]): Promise<Buffer> {
+  overrides: Record<string, string> = {}, isolated = false, acceptedExitCodes: readonly number[] = [0],
+  stdoutLimit = Number.POSITIVE_INFINITY): Promise<Buffer> {
   signal?.throwIfAborted();
   const env = Object.fromEntries(Object.entries(process.env).filter(([key, value]) => value !== undefined && !key.startsWith("GIT_"))) as Record<string, string>;
   Object.assign(env, { GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C", ...overrides });
@@ -32,8 +33,12 @@ export async function backupGit(args: string[], cwd: string, signal?: AbortSigna
     "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.hooksPath=/dev/null",
     "-c", "gc.auto=0", "-c", "maintenance.auto=false", ...args,
   ], { cwd, env, stdio: ["pipe", "pipe", "pipe"], ...(signal ? { signal } : {}) });
-  const chunks: Buffer[] = []; let stderr = "";
-  child.stdout.on("data", (chunk: Buffer) => chunks.push(chunk));
+  const chunks: Buffer[] = []; let stderr = "", bytes = 0, overflow = false;
+  child.stdout.on("data", (chunk: Buffer) => {
+    bytes += chunk.length;
+    if (bytes <= stdoutLimit) chunks.push(chunk);
+    else if (!overflow) { overflow = true; child.kill(); }
+  });
   child.stderr.on("data", (chunk: Buffer) => { if (stderr.length < 4096) stderr += chunk.toString(); });
   const completion = new Promise<void>((done, reject) => {
     child.once("error", reject);
@@ -42,6 +47,7 @@ export async function backupGit(args: string[], cwd: string, signal?: AbortSigna
   const sent = pipeline(input instanceof Readable ? input : Readable.from(input ? [input] : []), child.stdin);
   const results = await Promise.allSettled([completion, sent]);
   signal?.throwIfAborted();
+  if (overflow) throw new Error("Git backup output exceeded the restore read limit.");
   for (const result of results) if (result.status === "rejected") throw result.reason;
   return Buffer.concat(chunks);
 }
@@ -68,17 +74,39 @@ export class WorkspaceBackupStore {
     return withFileLock(join(directory, "capture"), operation, waitMs);
   }
 
-  async status(cwd: string, signal?: AbortSignal): Promise<BackupStatus> {
-    const workspace = await realpath(cwd), directory = this.directory(workspace);
+  private async mode(directory: string): Promise<BackupMode> {
     let mode: BackupMode = "auto";
     try {
       const config = JSON.parse((await readRegular(this.home, join(directory, "settings.json"))).toString());
       if (config.version !== 1 || !["auto", "on", "off"].includes(config.mode)) throw new Error("Invalid backup settings.");
       mode = config.mode;
     } catch (error) { if (!missing(error)) throw error; }
+    return mode;
+  }
+
+  async status(cwd: string, signal?: AbortSignal): Promise<BackupStatus> {
+    const workspace = await realpath(cwd), directory = this.directory(workspace);
+    const mode = await this.mode(directory);
     // Explicitly off does not require a working Git installation/repository.
     const gitManaged = mode === "off" ? null : await isGitWorkspace(workspace, signal);
     return { workspace, mode, enabled: mode === "on" || (mode === "auto" && gitManaged === true), gitManaged, directory };
+  }
+
+  /** Protect existing backups even if capture was later switched off. Without backups or enabled capture, avoid writing to disk. */
+  async protectWorkspace(cwd: string, leaseId: string): Promise<(() => Promise<void>) | undefined> {
+    const workspace = await realpath(cwd).catch(error => { if (!missing(error)) throw error; return undefined; });
+    if (!workspace) return undefined;
+    const directory = this.directory(workspace);
+    await safePath(this.home, directory);
+    for (const name of ["activity.json", "snapshots", "repository.git"]) {
+      const exists = await lstat(join(directory, name)).then(() => true, error => { if (!missing(error)) throw error; return false; });
+      if (exists) return leaseWorkspace(this.home, leaseId, workspace);
+    }
+    // A missing or broken Git installation is still reported on snapshot
+    // capture. With no backup data to protect, probe failure creates no lease.
+    const mode = await this.mode(directory).catch(() => undefined);
+    const enabled = mode === "on" || (mode === "auto" && await isGitWorkspace(workspace).catch(() => false));
+    if (enabled) return leaseWorkspace(this.home, leaseId, workspace);
   }
 
   async configure(cwd: string, mode: BackupMode): Promise<BackupStatus> {

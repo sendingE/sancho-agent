@@ -1165,7 +1165,7 @@ dialog::backdrop { background: #28201838; backdrop-filter: blur(2px); }
 .maintenance-queue > div { display: flex; align-items: center; gap: 12px; margin: 4px 0; }
 .maintenance-queue > div > span { flex: 1; overflow-wrap: anywhere; }
 .maintenance-queue button { padding: 4px 8px; border-radius: 6px; cursor: pointer; }
-.failed-attempt { opacity: .65; border-left: 2px solid #b69a7b; padding-left: 10px; }
+.failed-attempt { opacity: .65; border-left: 2px solid #b69a7b; padding-left: 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .failed-attempt > small { display: block; font-size: 11px; margin-bottom: 8px; }
 /* A05: bounded storage preview; paths are text, never executable markup. */
 /* Keyboard workbench surfaces keep the conversation/draft mounted underneath. */

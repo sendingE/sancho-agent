@@ -18,6 +18,12 @@ export class SanchoBackend implements WorkbenchBackend {
 
   constructor(private readonly hostPath: string) {}
 
+  recoveryIdentity(): object | undefined {
+    const child = this.child;
+    return child && !this.disconnectReported && child.exitCode === null && child.signalCode === null
+      && !child.killed && child.stdin.writable ? child : undefined;
+  }
+
   async start(defaultWorkspace: string): Promise<void> {
     if (this.child) return;
     this.disconnectReported = false;
