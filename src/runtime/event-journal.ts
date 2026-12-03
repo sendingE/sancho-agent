@@ -88,9 +88,9 @@ const queues = new Map<string, FileQueue>();
 export class FileEventJournal implements EventJournal {
   readonly cleanupLeaseId = `${process.pid}-${randomUUID()}`;
   private lease: Promise<() => Promise<void>> | undefined;
+  get cleanupLeaseHome(): string { return basename(this.directory) === "sessions" ? dirname(this.directory) : this.directory; }
   async activate(workspace?: string): Promise<void> {
-    const home = basename(this.directory) === "sessions" ? dirname(this.directory) : this.directory;
-    await (this.lease ??= leaseSession(home, this.sessionId, this.filePath, { id: this.cleanupLeaseId, ...(workspace ? { workspace } : {}) }));
+    await (this.lease ??= leaseSession(this.cleanupLeaseHome, this.sessionId, this.filePath, { id: this.cleanupLeaseId, ...(workspace ? { workspace } : {}) }));
   }
   async release(): Promise<void> { const lease = this.lease; this.lease = undefined; if (lease) await (await lease)(); }
   readonly sessionId: string;

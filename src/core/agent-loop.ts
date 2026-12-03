@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
 import { WorkspaceBackupStore, type BackupResult } from "../backup/store.js";
 import { safeDiagnostic } from "../security/log-redaction.js";
 import { AgentStepper } from "../runtime/agent-stepper.js";
@@ -8,7 +9,7 @@ import type { ContextBudgetOptions } from "../runtime/context-budget.js";
 import { ContextBudgetError } from "../runtime/context-budget.js";
 import { classifyProviderError } from "../runtime/provider-error.js";
 import type { RetryOptions } from "../runtime/provider-retry.js";
-import { MemoryEventJournal, type EventJournal } from "../runtime/event-journal.js";
+import { FileEventJournal, MemoryEventJournal, type EventJournal } from "../runtime/event-journal.js";
 import type { AdmitInputRequest } from "../runtime/input-inbox.js";
 import { SessionController } from "../runtime/session-controller.js";
 import type { CancellationSource, CancellationTicket } from "../runtime/cancellation-audit.js";
@@ -65,6 +66,9 @@ export class AgentLoop {
   private readonly instructions: string;
   private readonly controller: SessionController;
   private readonly journal: EventJournal;
+  private readonly workspaceLeaseId: string | undefined;
+  private workspaceLease: (() => Promise<void>) | undefined;
+  private openingWorkspaceLease: Promise<void> | undefined;
   private readonly stepper: AgentStepper;
   private readonly stopPolicy: StopPolicy;
   private running = false;
@@ -96,6 +100,10 @@ export class AgentLoop {
     this.permissionPolicy = options.permissionPolicy ?? new SessionPermissionPolicy(this.sessionId, options.cwd);
     const journal = options.journal ?? new MemoryEventJournal(this.sessionId);
     this.journal = journal;
+    const ownsFileLease = journal instanceof FileEventJournal && journal.activate === FileEventJournal.prototype.activate
+      && journal.release === FileEventJournal.prototype.release && resolve(journal.cleanupLeaseHome) === resolve(this.backups.home);
+    this.workspaceLeaseId = ownsFileLease
+      ? undefined : `${process.pid}-${randomUUID()}`;
     this.tools = options.tools ?? new BuiltinTools({ ...(this.permissionPolicy instanceof SessionPermissionPolicy ? { permissions: this.permissionPolicy } : {}),
       networkAudit: async (event) => { await journal.append({ version: 1, id: randomUUID(), sessionId: this.sessionId, timestamp: new Date().toISOString(), type: "network_permission", details: event }); } });
     this.securityProfile = options.securityProfile ?? "workspace-write";
@@ -127,9 +135,36 @@ export class AgentLoop {
   }
 
   async initialize(): Promise<void> {
+    if (this.workspaceLeaseId && this.disposed) throw new Error("The agent session is closed.");
     await this.journal.activate?.(this.state().cwd);
-    try { await this.controller.initialize(); }
-    catch (error) { await this.journal.release?.(); throw error; }
+    try {
+      await this.protectWorkspaceBackups();
+      await this.controller.initialize();
+    } catch (error) {
+      // Once disposal begins, only its sandbox shutdown owns lease release.
+      if (!this.disposed) await this.releaseWorkspaceLease();
+      await this.journal.release?.();
+      throw error;
+    }
+  }
+
+  private async protectWorkspaceBackups(): Promise<void> {
+    const id = this.workspaceLeaseId;
+    if (!id) return; // The file journal already protects this backup home.
+    if (this.disposed) throw new Error("The agent session is closed.");
+    if (this.workspaceLease) return;
+    this.openingWorkspaceLease ??= this.backups.protectWorkspace(this.state().cwd, id)
+      .then(release => { this.workspaceLease = release; })
+      .catch(error => { throw new Error("Could not protect workspace backups. Check the Sancho data directory or wait for backup maintenance, then retry.", { cause: error }); })
+      .finally(() => { this.openingWorkspaceLease = undefined; });
+    await this.openingWorkspaceLease;
+  }
+
+  private async releaseWorkspaceLease(): Promise<void> {
+    await this.openingWorkspaceLease?.catch(() => undefined);
+    if (!this.workspaceLease) return;
+    await this.workspaceLease();
+    this.workspaceLease = undefined;
   }
 
   async reset(): Promise<void> {
@@ -162,7 +197,8 @@ export class AgentLoop {
       await this.admissionTail;
       const idle = !this.running && !this.resetting && !this.disposed && !this.pendingCompactionAdmissions
         && !this.pendingInputs().length && !this.pendingCompactions().length && !this.backgroundProcesses().some(item => item.running);
-      return await operation(idle ? this.journal.cleanupLeaseId : undefined);
+      const leaseId = this.workspaceLeaseId ? (this.workspaceLease ? this.workspaceLeaseId : undefined) : this.journal.cleanupLeaseId;
+      return await operation(idle ? leaseId : undefined);
     } finally { this.backupMaintenance = false; this.wakeQueue(); }
   }
   async stopProcesses(id?: string): Promise<void> { await this.tools.sandbox.stop(id); }
@@ -181,6 +217,8 @@ export class AgentLoop {
     await this.pauseWrite.catch(() => undefined);
     await leaseCleanup;
     await this.tools.sandbox.stop();
+    if (this.workspaceLease && this.backgroundProcesses().some(item => item.running)) throw new Error("Background process exit was not confirmed; workspace backups remain protected.");
+    await this.releaseWorkspaceLease();
     await this.journal.release?.();
   }
   revokeWorkspaceTrust(): void { this.tools.revokeTrust(); }
@@ -242,13 +280,18 @@ export class AgentLoop {
       stillCurrent();
       if (generation !== this.generation) throw abortError("Session changed before input was admitted.");
     };
-    const admission = await this.serializeAdmission(() => this.controller.admitInput({
-      text: message,
-      ...(options.presentation ? { presentation: options.presentation } : {}),
-      ...(options.images?.length ? { images: options.images } : {}),
-      delivery: "follow_up",
-      ...(options.messageId ? { messageId: options.messageId } : {}),
-    }, validate));
+    const admission = await this.serializeAdmission(async () => {
+      validate();
+      await this.protectWorkspaceBackups();
+      validate();
+      return this.controller.admitInput({
+        text: message,
+        ...(options.presentation ? { presentation: options.presentation } : {}),
+        ...(options.images?.length ? { images: options.images } : {}),
+        delivery: "follow_up",
+        ...(options.messageId ? { messageId: options.messageId } : {}),
+      }, validate);
+    });
     this.wakeQueue();
     return admission;
   }
@@ -273,6 +316,9 @@ export class AgentLoop {
     let request: CompactionRequest;
     try {
       request = await this.serializeAdmission(async () => {
+        check();
+        await this.protectWorkspaceBackups();
+        check();
         const binding = await this.stepper.identity(options.signal);
         options.signal?.throwIfAborted(); check();
         const admitted = await this.controller.queueCompaction(focus.replace(/\r\n/g, "\n").trim(), binding, check);
@@ -313,6 +359,10 @@ export class AgentLoop {
     if (this.running || this.resetting || this.disposed) throw new Error("Wait for the active operation to finish; a closed session cannot resume.");
     const resumed = this.serializeAdmission(async () => {
       await this.pauseWrite;
+      stillCurrent();
+      options.signal?.throwIfAborted();
+      if (this.running) return false;
+      await this.protectWorkspaceBackups();
       stillCurrent();
       options.signal?.throwIfAborted();
       if (this.running) return false;
@@ -754,7 +804,9 @@ export class AgentLoop {
       });
       const batch = await executor.execute(step.turn.toolCalls, {
         beforeExecution: async (call) => {
-          if (backupAttempted || !["write_file", "run_command"].includes(call.name)) return;
+          if (!["write_file", "run_command"].includes(call.name)) return;
+          await this.protectWorkspaceBackups(); // A non-Git project may have enabled backups since the run began.
+          if (backupAttempted) return;
           backupAttempted = true;
           const workspace = this.controller.snapshot().cwd;
           let backup: BackupResult;

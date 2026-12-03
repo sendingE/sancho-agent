@@ -411,11 +411,9 @@ function deferred<T>() {
 }
 
 async function waitFor(predicate: () => boolean): Promise<void> {
-  for (let attempt = 0; attempt < 100; attempt++) {
-    if (predicate()) return;
-    await new Promise<void>((resolve) => setImmediate(resolve));
-  }
-  throw new Error("Timed out waiting for terminal UI state.");
+  // Backup eligibility may involve filesystem and Git work before admission.
+  // Event loop iteration counts do not bound that I/O.
+  await vi.waitFor(() => expect(predicate()).toBe(true), { timeout: 3_000, interval: 5 });
 }
 
 async function temporaryDirectory(): Promise<string> {

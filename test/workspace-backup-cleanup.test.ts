@@ -1,7 +1,8 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import { promisify } from "node:util";
 import { randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -10,17 +11,19 @@ import { BACKUP_IDLE_DAYS, BACKUP_TARGET_BYTES, BackupMaintenance } from "../src
 import { BackupControl } from "../src/backup/control.js";
 import { backupCli, backupCommand } from "../src/backup/cli.js";
 import { atomicWrite, digest, leaseSession, withFileLock } from "../src/storage/files.js";
+import { StorageMaintenance } from "../src/storage/maintenance.js";
 import { AgentLoop } from "../src/core/agent-loop.js";
-import { FileEventJournal } from "../src/runtime/event-journal.js";
+import type { ModelProvider, ProviderTurn } from "../src/core/types.js";
+import { FileEventJournal, MemoryEventJournal, type EventJournal } from "../src/runtime/event-journal.js";
 import { BuiltinTools } from "../src/tools/builtin-tools.js";
 import { RuntimeHost } from "../src/runtime-host/host.js";
 
 const exec = promisify(execFile), roots: string[] = [], DAY = 86_400_000;
 afterEach(async () => { vi.restoreAllMocks(); for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
-async function fixture() {
+async function fixture(git = true) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "sancho-backup-cleanup-test-"))); roots.push(root);
   const cwd = join(root, "work"), home = join(root, "home"); await mkdir(cwd); await mkdir(home);
-  await exec("git", ["init", "--template="], { cwd });
+  if (git) await exec("git", ["init", "--template="], { cwd });
   const store = new WorkspaceBackupStore(home), maintenance = new BackupMaintenance(store), control = new BackupControl(maintenance);
   const directory = store.directory(cwd), key = digest(cwd);
   const capture = async (content = "example") => {
@@ -157,6 +160,181 @@ describe("R03-P01 retention and physical Git reclamation", () => {
     expect(await f.store.list(f.cwd)).toHaveLength(1); expect(await f.store.list(other)).toHaveLength(1);
     expect(result.targetMet).toBe(true);
   }, 15_000);
+});
+
+describe("embedded workspace backup leases", () => {
+  const leaseRoot = (home: string) => join(home, "storage", "leases");
+  function embedded(f: Awaited<ReturnType<typeof fixture>>, journal?: EventJournal, model: ModelProvider = provider()) {
+    const tools = new BuiltinTools({ homeDirectory: f.home });
+    const loop = new AgentLoop({ cwd: f.cwd, ...(journal ? { sessionId: journal.sessionId, journal } : {}),
+      provider: model, backupStore: f.store, tools, approve: async () => false });
+    return { loop, tools };
+  }
+
+  it("does not create files for a non-Git workspace with no previous backups, but tracks later opt-in before admission", async () => {
+    const f = await fixture(false), { loop } = embedded(f);
+    try {
+      await loop.initialize();
+      expect(await readdir(f.home)).toEqual([]);
+      await f.store.configure(f.cwd, "on");
+      await loop.enqueue("queued after opt-in");
+      expect(await readdir(leaseRoot(f.home))).toHaveLength(1);
+      expect(await readdir(f.home)).not.toContain("sessions");
+      await loop.withBackupMaintenance(async id => { expect(id).toBeUndefined(); });
+    } finally { await loop.dispose(); }
+    expect(await readdir(leaseRoot(f.home))).toEqual([]);
+  });
+
+  it("protects Git by default and reuses a file lease only when its storage home matches", async () => {
+    const f = await fixture();
+    const memory = embedded(f).loop, sameHome = (await loopFor(f, "same-home")).loop;
+    const anotherHome = join(f.root, "external-journal");
+    const other = embedded(f, new FileEventJournal({ sessionId: "other-home", directory: join(anotherHome, "sessions") })).loop;
+    try {
+      await memory.initialize(); await other.initialize();
+      const scopes = await readdir(leaseRoot(f.home));
+      expect(scopes).toHaveLength(3); expect(scopes).toContain("same-home");
+      expect(scopes.filter(name => name.startsWith("workspace-"))).toHaveLength(2);
+      expect(await readdir(leaseRoot(anotherHome))).toEqual(["other-home"]);
+      await expect(readdir(join(f.home, "backups"))).rejects.toMatchObject({ code: "ENOENT" });
+    } finally { await other.dispose(); await memory.dispose(); await sameHome.dispose(); }
+  });
+
+  it("does not assume a custom FileEventJournal subclass registers the standard lease", async () => {
+    class ExternalLifetimeJournal extends FileEventJournal {
+      override async activate(): Promise<void> { /* Lifecycle is delegated to the embedder. */ }
+      override async release(): Promise<void> { /* No file lease to release here. */ }
+    }
+    const f = await fixture(); await f.capture(); await f.age(16);
+    const journal = new ExternalLifetimeJournal({ sessionId: "custom-lifecycle", directory: join(f.home, "sessions") });
+    const { loop } = embedded(f, journal);
+    try {
+      await loop.initialize();
+      expect(await readdir(leaseRoot(f.home))).toEqual([expect.stringMatching(/^workspace-/)]);
+      expect((await f.maintenance.clean(await f.maintenance.preview())).removed).toEqual([]);
+    } finally { await loop.dispose(); }
+  });
+
+  it("keeps an existing backup in off mode while a custom journal has live, queued or background work", async () => {
+    const f = await fixture(); const backup = await f.capture(); await f.age(16); await f.store.configure(f.cwd, "off");
+    const journal = new MemoryEventJournal("embedded-custom"), custom: EventJournal = {
+      sessionId: journal.sessionId, read: () => journal.read(), append: record => journal.append(record), clear: () => journal.clear(),
+    };
+    let finish!: (turn: ProviderTurn) => void;
+    const final: ProviderTurn = { outputItems: [], text: "ignored", toolCalls: [] };
+    const model = { ...provider(), respond: vi.fn(async (): Promise<ProviderTurn> => new Promise(resolve => { finish = resolve; })) };
+    const { loop, tools } = embedded(f, custom, model);
+    let running: Promise<unknown> | undefined;
+    const view = { id: "fixture", running: true, output: "", command: "fixture task" };
+    try {
+      await loop.initialize();
+      const inspector = new BackupMaintenance(new WorkspaceBackupStore(f.home));
+      expect((await inspector.preview()).projects[0]?.active).toBe(true);
+      running = loop.run("hold at model"); void running.catch(() => undefined);
+      await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
+      await loop.enqueue("remain queued");
+      await loop.withBackupMaintenance(async id => { expect(id).toBeUndefined(); });
+      expect((await inspector.clean(await inspector.preview())).removed).toEqual([]);
+      loop.cancel(); finish(final);
+      await running.catch(() => undefined);
+      await loop.cancelPendingInput(loop.pendingInputs()[0]!.id);
+      const processes = vi.spyOn(tools.sandbox, "processes").mockReturnValue([view]);
+      await loop.withBackupMaintenance(async id => { expect(id).toBeUndefined(); });
+      const stopBackground = vi.spyOn(tools.sandbox, "stopBackground");
+      const stop = vi.spyOn(tools.sandbox, "stop").mockRejectedValueOnce(new Error("fixture exit not confirmed"));
+      await expect(loop.dispose()).rejects.toThrow("fixture exit not confirmed");
+      expect(stop).toHaveBeenCalledTimes(1); expect(stopBackground).not.toHaveBeenCalled();
+      await expect(loop.initialize()).rejects.toThrow("agent session is closed");
+      expect((await inspector.clean(await inspector.preview())).removed).toEqual([]);
+      expect(await f.store.list(f.cwd)).toEqual([backup]);
+      stop.mockRestore(); stopBackground.mockRestore(); processes.mockRestore();
+    } finally {
+      finish?.(final);
+      await loop.dispose();
+    }
+    expect((await f.maintenance.clean(await f.maintenance.preview())).removed).toHaveLength(1);
+  });
+
+  it("only allows an explicit idle exemption for its own embedded instance", async () => {
+    const f = await fixture(); await f.capture();
+    const first = embedded(f).loop, second = embedded(f).loop;
+    try {
+      await Promise.all([first.initialize(), second.initialize()]);
+      await first.withBackupMaintenance(async id => {
+        expect(id).toBeDefined();
+        const exempt = new Set([id!]);
+        expect((await f.maintenance.preview("clear", f.key, exempt)).projects[0]?.active).toBe(true);
+      });
+      await second.dispose();
+      await first.withBackupMaintenance(async id => {
+        const exempt = new Set([id!]); const p = await f.maintenance.preview("clear", f.key, exempt);
+        expect((await f.maintenance.clean(p, exempt)).removed).toHaveLength(1);
+      });
+    } finally { await second.dispose(); await first.dispose(); }
+  });
+
+  it("cannot start when coordination fails, but can retry once protection is available", async () => {
+    const f = await fixture(); await f.capture();
+    const model = provider(), respond = vi.spyOn(model, "respond"), { loop } = embedded(f, undefined, model);
+    const workspaceLeases = leaseRoot(f.home);
+    await mkdir(join(f.home, "storage")); await writeFile(workspaceLeases, "fixture path obstructed");
+    try {
+      await expect(loop.enqueue("not admitted")).rejects.toThrow("Could not protect workspace backups");
+      await expect(loop.run("not dispatched")).rejects.toThrow("Could not protect workspace backups");
+      expect(loop.pendingInputs()).toEqual([]); expect(respond).not.toHaveBeenCalled();
+      await unlink(workspaceLeases);
+      await loop.initialize();
+      expect((await f.maintenance.preview()).projects[0]?.active).toBe(true);
+    } finally { await loop.dispose(); }
+  });
+
+  it("does not admit an old queued request if Stop fires while the lease is blocked", async () => {
+    const f = await fixture(), { loop } = embedded(f);
+    const openLease = f.store.protectWorkspace.bind(f.store);
+    let unblock!: () => void;
+    const blocked = new Promise<void>(resolve => { unblock = resolve; });
+    const acquire = vi.spyOn(f.store, "protectWorkspace").mockImplementationOnce(async (...args) => {
+      await blocked;
+      return openLease(...args);
+    });
+    try {
+      const queued = loop.enqueue("cancel this preparation");
+      const rejection = expect(queued).rejects.toThrow("Session changed or stopped");
+      await vi.waitFor(() => expect(acquire).toHaveBeenCalledOnce());
+      expect(loop.cancel()).toBe(false); // No work admitted yet; the fence still advances.
+      unblock(); await rejection;
+      expect(loop.pendingInputs()).toEqual([]);
+    } finally { unblock(); await loop.dispose(); }
+  });
+
+  it("coordinates with a separate live host process and ignores its inactive lease after exit", async () => {
+    const f = await fixture(); await f.capture(); await f.age(16);
+    const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+      import { AgentLoop } from ${JSON.stringify(new URL("../src/core/agent-loop.ts", import.meta.url).href)};
+      import { WorkspaceBackupStore } from ${JSON.stringify(new URL("../src/backup/store.ts", import.meta.url).href)};
+      const [, cwd, home] = process.argv;
+      const loop = new AgentLoop({ cwd, backupStore: new WorkspaceBackupStore(home),
+        provider: { model: 'fixture', async respond() { throw Error('unexpected model call'); } }, approve: async () => false });
+      await loop.initialize();
+      process.stdout.write('ready\\n'); process.stdin.resume();
+    `, f.cwd, f.home], { stdio: ["pipe", "pipe", "pipe"] });
+    const exit = once(child, "exit");
+    let output = "", errors = "";
+    child.stdout.on("data", chunk => { output += chunk; });
+    child.stderr.on("data", chunk => { errors += chunk; });
+    try {
+      await vi.waitFor(() => { if (child.exitCode !== null) throw new Error(errors); expect(output).toContain("ready"); }, { timeout: 3500 });
+      expect((await f.maintenance.clean(await f.maintenance.preview())).removed).toEqual([]);
+    } finally { child.kill(); await exit; }
+    expect((await f.maintenance.clean(await f.maintenance.preview())).removed).toHaveLength(1);
+    const storage = new StorageMaintenance(f.home, { now: () => Date.now() + 3 * DAY, temporaryRoot: f.root });
+    const stale = await storage.preview();
+    expect(stale.items.some(item => item.eligible && item.path.startsWith(leaseRoot(f.home)))).toBe(true);
+    await storage.clean(stale);
+    const [leftover] = await readdir(leaseRoot(f.home));
+    expect(leftover).toMatch(/^workspace-/);
+    expect(await readdir(join(leaseRoot(f.home), leftover!))).toEqual([]);
+  });
 });
 
 describe("preview, failure recovery and scheduling", () => {
