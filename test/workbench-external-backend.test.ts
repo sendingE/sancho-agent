@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ClipStore } from "../src/context/clip-store.js";
-import type { ExternalAgentConnectOptions, ExternalAgentDriver, ExternalAgentInput } from "../src/workbench/external-agent.js";
+import type { ExternalAgentConnectOptions, ExternalAgentDriver, ExternalAgentInput, ExternalAgentSendResult } from "../src/workbench/external-agent.js";
 import { ExternalAgentError } from "../src/workbench/external-agent.js";
 import { ExternalBackend } from "../src/workbench/external-backend.js";
 import { ExternalSessionStore, type ExternalSessionRecord } from "../src/workbench/external-store.js";
@@ -12,12 +12,13 @@ import type { OpenSession } from "../src/workbench/session.js";
 interface SentInput {
   localId: string;
   input: ExternalAgentInput;
-  finish(value?: "completed" | "cancelled"): void;
+  finish(value?: ExternalAgentSendResult): void;
   fail(error: Error): void;
 }
 
 const roots: string[] = [];
 const backends: ExternalBackend[] = [];
+const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADUlEQVQImWMwyL/2HwAEvQJ14R2QyAAAAABJRU5ErkJggg==";
 
 afterEach(async () => {
   await Promise.allSettled(backends.splice(0).map(backend => backend.stop()));
@@ -27,6 +28,7 @@ afterEach(async () => {
 async function fixture(hooks: {
   beforeConnect?: (options: ExternalAgentConnectOptions) => Promise<void>;
   steer?: (input: ExternalAgentInput, record: ExternalSessionRecord) => Promise<void>;
+  provisionalIdentity?: true;
 } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "sancho-external-backend-")));
   roots.push(root);
@@ -40,16 +42,19 @@ async function fixture(hooks: {
   const cancelled: string[] = [];
   const closed: ExternalAgentConnectOptions[] = [];
   const responses: Array<{ localId: string; id: string; optionId: string }> = [];
+  const agent = hooks.provisionalIdentity ? "pi" : "agy";
   const driver: ExternalAgentDriver = {
     async connect(options) {
       connections.push(options);
       if (hooks.beforeConnect) await hooks.beforeConnect(options);
       const localId = options.localSessionId;
+      const freshProvisionalId = hooks.provisionalIdentity && options.remoteSessionId === undefined;
       let pending: SentInput | undefined;
       const close = () => pending?.fail(new Error("Fixture connection closed"));
       options.signal.addEventListener("abort", close, { once: true });
       return {
-        remoteSessionId: options.remoteSessionId ?? `agent-${localId}`,
+        remoteSessionId: options.remoteSessionId ?? `agent-${localId}${freshProvisionalId ? `-${connections.length}` : ""}`,
+        ...(freshProvisionalId && { remoteSessionIdProvisional: true }),
         capabilities: { image: true, approvals: true, steer: Boolean(hooks.steer) },
         send(input) {
           return new Promise((resolve, reject) => {
@@ -75,8 +80,8 @@ async function fixture(hooks: {
   function setup() {
     const runtimeId = `runtime-${backends.length + 1}`;
     const backend = new ExternalBackend({
-      home, drivers: { agy: driver }, runtimeId: () => runtimeId,
-      async resolveExecutable() { return "/fixture/agy"; },
+      home, drivers: { [agent]: driver }, runtimeId: () => runtimeId,
+      async resolveExecutable() { return `/fixture/${agent}`; },
       emit(method, params) { events.push({ method, params }); },
     });
     backends.push(backend);
@@ -101,7 +106,7 @@ async function fixture(hooks: {
     return await current.request(id, "turn/start", { message }) as { accepted: true; messageId: string };
   }
   return { backend, setup, home, cwd, root, events, sent, connections, store, connection, cancelled, closed, responses, open, start, waitForSend,
-    async create(current = backend) { return (await current.create({ cwd, agent: "agy" })).session.id; },
+    async create(current = backend) { return (await current.create({ cwd, agent })).session.id; },
   };
 }
 
@@ -193,18 +198,17 @@ describe("external workbench backend", () => {
   it("sends a chosen Context Tray original as MIME and base64 while retaining its local image reference", async () => {
     const f = await fixture();
     const id = await f.create();
-    const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADUlEQVQImWMwyL/2HwAEvQJ14R2QyAAAAABJRU5ErkJggg==";
-    const clip = await new ClipStore(f.home).save({ kind: "image", title: "Fixture image.png", mimeType: "image/png", base64: data });
+    const clip = await new ClipStore(f.home).save({ kind: "image", title: "Fixture image.png", mimeType: "image/png", base64: png });
     await f.backend.request(id, "turn/start", { message: "Use this image", contextClipIds: [clip.id], contextOriginalImageIds: [clip.id] });
     const send = await f.waitForSend(0);
-    expect(send.input).toEqual({ text: "Use this image", images: [{ mimeType: "image/png", data }] });
+    expect(send.input).toEqual({ text: "Use this image", images: [{ mimeType: "image/png", data: png }] });
     expect((await f.store.read(id)).active?.images).toMatchObject([{ assetId: clip.image?.assetId, clipId: clip.id, sendOriginal: true }]);
     send.finish();
     await vi.waitFor(async () => expect((await f.open(id)).state.phase).toBe("completed"));
   });
 
   it("does not replay an ambiguous delivery and leaves later input queued until explicit resume", async () => {
-    const f = await fixture();
+    const f = await fixture({ provisionalIdentity: true });
     const id = await f.create();
     await f.start(id, "possibly delivered");
     const first = await f.waitForSend(0);
@@ -214,6 +218,7 @@ describe("external workbench backend", () => {
     await vi.waitFor(async () => expect((await f.open(id)).state).toMatchObject({ phase: "failed", activeRunId: null, queuePaused: true }));
     const saved = await f.store.read(id);
     expect(saved.pending.map(input => input.text)).toEqual(["queued follow-up"]);
+    expect(saved.remoteSessionId).toBe(`agent-${id}-1`);
     expect(saved.transcript).toMatchObject([
       { kind: "user", text: "possibly delivered" },
       { kind: "notice", text: expect.stringContaining("will not be sent again automatically") },
@@ -233,7 +238,7 @@ describe("external workbench backend", () => {
   });
 
   it("recovers a persisted active input as uncertain without dispatching it", async () => {
-    const f = await fixture();
+    const f = await fixture({ provisionalIdentity: true });
     const id = await f.create();
     await f.start(id, "interrupted turn");
     await f.waitForSend(0);
@@ -248,6 +253,7 @@ describe("external workbench backend", () => {
     expect((await f.open(id, restored)).state).toMatchObject({ phase: "failed", activeRunId: null, queuePaused: true });
     const recovered = await f.store.read(id);
     expect(recovered.active).toBeUndefined();
+    expect(recovered.remoteSessionId).toBe(`agent-${id}-1`);
     expect(recovered.pending.map(input => input.text)).toEqual(["keep queued"]);
     expect(recovered.transcript.at(-1)).toMatchObject({ kind: "notice", text: expect.stringContaining("before the agent confirmed") });
     expect(f.sent.map(call => call.input.text)).toEqual(["interrupted turn"]);
@@ -397,6 +403,114 @@ describe("external workbench backend", () => {
     retry.finish();
     await vi.waitFor(async () => expect((await f.open(id)).state.phase).toBe("completed"));
     expect((await f.open(id)).transcript.filter(item => item.kind === "user")).toHaveLength(1);
+  });
+
+  it("releases a new provisional ID after explicit rejection and retries with a fresh native session after reopening", async () => {
+    const f = await fixture({ provisionalIdentity: true });
+    const id = await f.create();
+    const admission = await f.start(id, "first prompt");
+    const first = await f.waitForSend(0);
+    expect(await f.store.read(id)).toMatchObject({ remoteSessionId: `agent-${id}-1`, active: { id: admission.messageId } });
+    first.fail(new ExternalAgentError("Sign in first", "not_started"));
+    await vi.waitFor(async () => {
+      const record = await f.store.read(id);
+      expect(record.paused).toBe(true);
+      expect(record.remoteSessionId).toBeUndefined();
+      expect(record.pending.map(input => input.id)).toEqual([admission.messageId]);
+    });
+    await f.backend.stop();
+
+    const restored = f.setup();
+    await restored.request(id, "session/queue/resume", {});
+    const retry = await f.waitForSend(1);
+    expect(f.connection(id).remoteSessionId).toBeUndefined();
+    retry.finish();
+    await vi.waitFor(async () => {
+      const record = await f.store.read(id);
+      expect(record.phase).toBe("completed");
+      expect(record.remoteSessionId).toBe(`agent-${id}-2`);
+    });
+
+    await f.start(id, "new rejected prompt", restored);
+    (await f.waitForSend(2)).fail(new ExternalAgentError("Rejected", "not_started"));
+    await vi.waitFor(async () => {
+      const record = await f.store.read(id);
+      expect(record.phase).toBe("failed");
+      expect(record.remoteSessionId).toBe(`agent-${id}-2`);
+    });
+  });
+
+  it("keeps the provisional ID off disk when attachment verification fails before dispatch", async () => {
+    const f = await fixture({ provisionalIdentity: true });
+    const id = await f.create();
+    const clips = new ClipStore(f.home);
+    const clip = await clips.save({ kind: "image", mimeType: "image/png", base64: png });
+    await writeFile(join(clips.directory, "assets", `${clip.image!.assetId}.bin`), "invalid image bytes");
+    const writes = vi.spyOn(ExternalSessionStore.prototype, "write");
+    try {
+      await f.backend.request(id, "turn/start", { message: "Use this image", contextClipIds: [clip.id] });
+      await vi.waitFor(async () => {
+        const record = await f.store.read(id);
+        expect(record.phase).toBe("failed");
+        expect(record.remoteSessionId).toBeUndefined();
+        expect(record.pending).toHaveLength(1);
+      });
+      expect(writes.mock.calls.every(([record]) => record.remoteSessionId === undefined)).toBe(true);
+      expect(f.sent).toEqual([]);
+    } finally {
+      writes.mockRestore();
+    }
+  });
+
+  it("keeps a handled prompt completed when Pi has no native session file and never replays it on reopen", async () => {
+    const f = await fixture({ provisionalIdentity: true });
+    const id = await f.create();
+    await f.start(id, "/local-extension-command");
+    (await f.waitForSend(0)).finish("completed_without_session");
+    await vi.waitFor(async () => {
+      const record = await f.store.read(id);
+      expect(record.phase).toBe("completed");
+      expect(record.remoteSessionId).toBeUndefined();
+      expect(record.pending).toEqual([]);
+      expect(record.transcript).toMatchObject([{ kind: "user", text: "/local-extension-command" }]);
+    });
+    expect(f.closed).toEqual([]);
+    await f.backend.stop();
+
+    const restored = f.setup();
+    await f.start(id, "first model prompt", restored);
+    const next = await f.waitForSend(1);
+    expect(f.connection(id).remoteSessionId).toBeUndefined();
+    expect(f.sent.map(call => call.input.text)).toEqual(["/local-extension-command", "first model prompt"]);
+    next.finish();
+    await vi.waitFor(async () => expect((await f.store.read(id)).remoteSessionId).toBe(`agent-${id}-2`));
+  });
+
+  it("releases a provisional ID when Stop lands during the durable binding, before sending", async () => {
+    const f = await fixture({ provisionalIdentity: true });
+    const id = await f.create();
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    const write = ExternalSessionStore.prototype.write;
+    const spy = vi.spyOn(ExternalSessionStore.prototype, "write").mockImplementation(async function (record) {
+      await write.call(this, record);
+      if (record.id === id && record.remoteSessionId && record.active) await wait;
+    });
+    try {
+      const admission = await f.start(id, "stop before send");
+      await vi.waitFor(async () => expect((await f.store.read(id)).remoteSessionId).toBe(`agent-${id}-1`));
+      expect(await f.backend.request(id, "turn/cancel", { runId: admission.messageId })).toMatchObject({ cancelled: true });
+      release();
+      await vi.waitFor(async () => {
+        const record = await f.store.read(id);
+        expect(record.phase).toBe("aborted");
+        expect(record.remoteSessionId).toBeUndefined();
+      });
+      expect(f.sent).toEqual([]);
+    } finally {
+      release();
+      spy.mockRestore();
+    }
   });
 
   it("targets Stop at its bound turn and awaits the external driver's result before settling", async () => {

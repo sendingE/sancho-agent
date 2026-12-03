@@ -36,13 +36,18 @@ export interface ExternalAgentConnectOptions {
 
 export interface ExternalAgentSession {
   remoteSessionId: string;
+  /** A newly allocated ID may be unavailable after closing before the first prompt. */
+  remoteSessionIdProvisional?: true;
   capabilities: ExternalAgentCapabilities;
-  send(input: ExternalAgentInput): Promise<"completed" | "cancelled">;
+  send(input: ExternalAgentInput): Promise<ExternalAgentSendResult>;
   steer?(input: ExternalAgentInput): Promise<void>;
   cancel(): Promise<void>;
   respondApproval?(id: string, optionId: string): Promise<void>;
   close(): Promise<void>;
 }
+
+/** A handled input may complete while the agent's fresh session stays unsaved. */
+export type ExternalAgentSendResult = "completed" | "completed_without_session" | "cancelled";
 
 export interface ExternalAgentDriver {
   connect(options: ExternalAgentConnectOptions): Promise<ExternalAgentSession>;

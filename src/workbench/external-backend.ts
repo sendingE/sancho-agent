@@ -324,24 +324,41 @@ export class ExternalBackend {
     let phase: ExternalSessionRecord["phase"] = "completed";
     let pendingAgain = false;
     let notice: string | undefined;
+    let provisionalId: string | undefined;
+    let definitelyUnsent = true;
+    let completedWithoutSession = false;
     try {
       if (this.#closing || session.stopping) {
         phase = "aborted";
         pendingAgain = this.#closing;
       } else {
         const connection = await this.connect(session);
+        if (connection.remoteSessionIdProvisional && session.record.remoteSessionId === undefined) {
+          provisionalId = connection.remoteSessionId;
+        }
         const prepared = await this.prepare(input, connection.capabilities);
+        if (provisionalId !== undefined) {
+          await this.mutate(session, async () => {
+            if (this.#closing || session.stopping || session.connection !== connection) return;
+            // Commit the ID before any possible delivery so crash recovery
+            // can reconnect to the same native conversation.
+            await this.save(session, { ...session.record, remoteSessionId: connection.remoteSessionId });
+          });
+        }
         if (session.stopping || this.#closing) {
           phase = "aborted";
           pendingAgain = this.#closing;
         } else {
           if (session.connection !== connection) throw new ExternalAgentError("The agent disconnected before sending.", "not_started");
           session.started = true;
-          if (await connection.send(prepared) === "cancelled") phase = "aborted";
+          definitelyUnsent = false;
+          const result = await connection.send(prepared);
+          if (result === "cancelled") phase = "aborted";
+          completedWithoutSession = result === "completed_without_session";
         }
       }
     } catch (error) {
-      const definitelyUnsent = !session.started || (error instanceof ExternalAgentError && error.delivery === "not_started");
+      definitelyUnsent ||= error instanceof ExternalAgentError && error.delivery === "not_started";
       phase = (session.stopping || this.#closing) && definitelyUnsent ? "aborted" : "failed";
       pendingAgain = definitelyUnsent && (phase === "failed" || this.#closing);
       if (!definitelyUnsent) await this.retireConnection(session);
@@ -351,6 +368,8 @@ export class ExternalBackend {
           : `The agent did not confirm a successful turn. This message will not be sent again automatically. ${safeDiagnostic(error)}`;
       }
     }
+
+    if (provisionalId !== undefined && definitelyUnsent) await this.retireConnection(session);
 
     await this.mutate(session, async () => {
       const record = session.record;
@@ -364,6 +383,9 @@ export class ExternalBackend {
       };
       if (notice) next.transcript.push(item("notice", notice));
       delete next.active;
+      if (provisionalId !== undefined && (definitelyUnsent || completedWithoutSession) && next.remoteSessionId === provisionalId) {
+        delete next.remoteSessionId;
+      }
       await this.save(session, next);
       // Stop can arrive while the terminal record is being written. Preserve
       // the queue pause even if the tool reported a successful completion.
@@ -462,7 +484,9 @@ export class ExternalBackend {
       await this.mutate(session, async () => {
         if (this.#closing || session.stopping || session.connectionAbort !== controller || controller.signal.aborted) throw new Error("The agent connection was cancelled.");
         if (record.remoteSessionId && connection!.remoteSessionId !== record.remoteSessionId) throw new Error("The agent opened a different session. No message was sent.");
-        if (!record.remoteSessionId) await this.save(session, { ...session.record, remoteSessionId: connection!.remoteSessionId });
+        if (!record.remoteSessionId && !connection!.remoteSessionIdProvisional) {
+          await this.save(session, { ...session.record, remoteSessionId: connection!.remoteSessionId });
+        }
         if (this.#closing || session.stopping || session.connectionAbort !== controller || controller.signal.aborted) throw new Error("The agent disconnected while saving the session.");
         session.connection = connection!;
         this.publish(session);

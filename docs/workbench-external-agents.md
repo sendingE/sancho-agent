@@ -1,6 +1,6 @@
 # External agents in the desktop workbench
 
-Open **New session** and choose **External agent…**. Select **Codex** or **Antigravity CLI**, then choose the workspace and confirm the executable. The workbench uses the agent you installed on this Mac. The agent runs its own model calls and tools. The workbench manages the desktop view, Context Tray, and a local message queue for each session.
+Open **New session** and choose **External agent…**. Select **Codex**, **Antigravity CLI**, or **Pi Agent**, then choose the workspace and confirm the executable. The workbench uses the agent you installed on this Mac. The agent runs its own model calls and tools. The workbench manages the desktop view, Context Tray, and a local message queue for each session.
 
 ## Install and sign in
 
@@ -8,10 +8,11 @@ Open **New session** and choose **External agent…**. Select **Codex** or **Ant
 | --- | --- | --- |
 | Codex | Install Codex CLI and run `codex login`. Select your own ChatGPT account or set up a supported Codex credential. | `codex app-server --listen stdio://`. [Codex authentication](https://learn.chatgpt.com/docs/auth) · [App Server](https://learn.chatgpt.com/docs/app-server) |
 | Antigravity CLI | Install `agy`, confirm `agy acp --help` is available, and sign in interactively with `agy`. | `agy acp`. [Antigravity ACP setup](https://antigravity.google/docs/ide/extensions/acp) |
+| Pi Agent | Install Pi. Open `pi`, then use `/login` to configure the provider and credentials Pi should use. | `pi --mode rpc`. [Pi quickstart](https://docs.pi.dev/latest/quickstart) · [Pi RPC](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/rpc.md) |
 
 Use the provider and model configured in the chosen CLI. Account access, subscription quota, billing, and available models depend on that agent and its provider. The workbench uses the native credentials already available to the local executable. It passes a limited environment to the child, including paths to supported local profiles. A key exported only in a terminal may be unavailable to the app. Sign in persistently in the native CLI when possible.
 
-If the command is missing in the app, locate it in your terminal with `command -v codex` or `command -v agy`. Enter its absolute path in the new-session dialog. The workbench records that path for future reconnects. If you installed an npm-based CLI through a version manager, its launcher also needs a Node executable accessible to the GUI-launched process.
+If the command is missing in the app, locate it in your terminal with `command -v codex`, `command -v agy`, or `command -v pi`. Enter its absolute path in the new-session dialog. The workbench records that path for future reconnects. If you installed an npm-based CLI through a version manager, its launcher also needs a Node executable accessible to the GUI-launched process.
 
 ## Send, stop, and resume
 
@@ -25,7 +26,7 @@ For example, send “Inspect the test failures” and queue “Summarize the fin
 
 ## Permissions, files, and local records
 
-Codex and Antigravity CLI supply the approval requests and choices shown in the workbench. The execution policy and sandbox come from the agent you launched. The Sancho tool policy, credential vault, and tool-triggered backup controls apply to built-in sessions. The Antigravity ACP connection leaves filesystem access, the terminal, and MCP setup with the agent.
+Codex and Antigravity CLI supply the approval requests and choices shown in the workbench. Pi runs its native tool configuration. The workbench dismisses Pi extension dialogs such as text input or confirmation. Use Pi's interface to respond to those dialogs. The execution policy and sandbox come from the agent you launched. The Sancho tool policy, credential vault, and tool-triggered backup controls apply to built-in sessions. The Antigravity ACP connection leaves filesystem access, the terminal, and MCP setup with the agent.
 
 Use **Backups** for a manual snapshot of an external session's workspace. The workspace's backup mode and ignore rules still apply. For a non-Git folder, choose **On for all directories** to enable capture. Snapshot before starting an external run when you want a record of the starting files. Review captured files in the workspace backup history. The current app supports inspection of snapshots. External snapshots use the separate `workbench/backups/` directory under Sancho home and are outside native backup cleanup. Files may change during capture.
 
@@ -35,6 +36,9 @@ Workbench external-session records live under `workbench/sessions/` in your Sanc
 | --- | --- |
 | Codex | Starts or resumes a native thread. Tracks the accepted turn ID for streaming, steering, interrupt, and final status. Forwards supported native command and file approval decisions. |
 | Antigravity CLI | Uses the ACP capability handshake. Resumes the saved session when supported, with `session/load` as the history-replay fallback on compatible clients. The workbench already has its own transcript and skips that replay. Image input depends on the ACP handshake. |
+| Pi Agent | Checks the returned native session ID after launch and resume. A Pi prompt acknowledgement covers admission. An accepted run settles after `agent_settled`, which follows native retry or continuation. A prompt handled entirely by an extension can finish without a model run. Pi can report an ID and path before writing native history. |
+
+For a new Pi session, Workbench saves the native ID after preparing the input and before sending it. It releases this first binding if the turn stops before sending or Pi confirms that the prompt did not start. If an extension handles the prompt and the native history file is still absent, Workbench keeps the completed prompt in its transcript and continues using the live Pi process. On reopen, the next prompt starts a fresh native session and the handled prompt stays in local history. Existing bindings and IDs associated with native history or uncertain delivery are kept, including after recovery from an app exit.
 
 ## Design decisions
 
@@ -55,11 +59,16 @@ flowchart TD
     D -->|No| E[Keep pending for removal or resume]
     D -->|Yes| F[Save the first input as active]
     F --> G[Connect or reopen the saved native session]
-    G --> H[Prepare attachments and submit to the agent]
+    G --> H[Prepare attachments and save any new Pi session ID]
     G -->|Startup or resume failed| I[Return the unsent input and pause]
     G -->|Stop before submission| M
-    H -->|Explicit preflight rejection| I
-    H --> J[Show live replies, tools, and requested approvals]
+    H -->|Preparation or save failed| I
+    H -->|Stop before submission| M
+    H --> P[Submit to the agent]
+    P -->|Explicit preflight rejection| I
+    P -->|Pi handled it and first native file is absent| Q[Keep completed local input and release the new native binding]
+    Q --> L
+    P --> J[Show live replies, tools, and requested approvals]
     J -->|Stop| K[Request native cancellation]
     J -->|Completed and queue unpaused| L[Save transcript and dispatch the next queued input]
     J -->|Added instruction unconfirmed| P[Keep the current turn; pause the queue]
@@ -71,6 +80,6 @@ flowchart TD
 
 ## Implementation and verification
 
-The workbench routes built-in session requests to the Sancho Runtime Host. It routes external session requests to the local queue and the selected agent driver. Each driver handles its agent's protocol and lifetime. [Router](../src/workbench/router.ts) · [External backend](../src/workbench/external-backend.ts) · [Session store](../src/workbench/external-store.ts) · [Codex](../src/workbench/drivers/codex.ts) · [Antigravity CLI](../src/workbench/drivers/agy.ts)
+The current desktop distribution starts the bundled Sancho Runtime Host for shared initialization, the Context Tray, and built-in sessions. External-agent turns go through the local queue and selected agent driver. Each driver handles its agent's protocol and lifetime. [Desktop entry](../src/desktop/main.ts) · [Router](../src/workbench/router.ts) · [External backend](../src/workbench/external-backend.ts) · [Session store](../src/workbench/external-store.ts) · [Codex](../src/workbench/drivers/codex.ts) · [Antigravity CLI](../src/workbench/drivers/agy.ts) · [Pi Agent](../src/workbench/drivers/pi.ts)
 
-The driver, routing, backend, and attachment-retention suites passed 33 tests using simulated protocol responses or a fixture process. They cover session identity, streaming, cancellation, approvals, uncertain delivery, persisted queue recovery, and an explicit snapshot with temporary workspace files. Live accounts, billing and quotas, native agent sandbox behavior, and the macOS graphical workflow remain unverified. [Codex tests](../test/workbench-codex.test.ts) · [Antigravity tests](../test/workbench-agy.test.ts) · [Backend tests](../test/workbench-external-backend.test.ts)
+The driver, routing, backend, and attachment-retention suites passed 52 tests using simulated protocol responses or a fixture process. They cover session identity, streaming, cancellation, approvals, uncertain delivery, persisted queue recovery, and an explicit snapshot with temporary workspace files. The installed Codex App Server (0.172.0 and desktop-bundled 0.171.0 alpha), Antigravity CLI 1.5.20, and Pi 1.7.0 also completed a real protocol handshake with disposable profiles and networking blocked. The macOS workflow has a fixture-backed desktop scenario. Live accounts, billing and quotas, and native tool execution remain outside this evidence. [Codex tests](../test/workbench-codex.test.ts) · [Antigravity tests](../test/workbench-agy.test.ts) · [Pi tests](../test/workbench-pi.test.ts) · [Backend tests](../test/workbench-external-backend.test.ts)
