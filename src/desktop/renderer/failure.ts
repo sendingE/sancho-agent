@@ -1,5 +1,5 @@
 import { language, t } from "../i18n.js";
-import type { TranscriptItem } from "../../runtime-host/host.js";
+import type { TranscriptItem } from "../../workbench/session.js";
 
 export const continueTaskMessage = t(
   "Continue the unfinished task. Use the current context and tool results to verify what already happened. Work only on what remains. Avoid repeating successful actions and investigate any uncertain outcome before deciding what to do next.",

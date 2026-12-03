@@ -1,3 +1,4 @@
+import type { SessionSummary, TranscriptItem } from "../workbench/session.js";
 import { createHash, randomUUID } from "node:crypto";
 import { ClipStore } from "../context/clip-store.js";
 import { imagePolicyForModel } from "../context/image-policy.js";
@@ -64,31 +65,7 @@ export interface RuntimeHostOptions {
   attachTeamPane?: (request: TeamPaneAttachment, signal?: AbortSignal) => Promise<void>;
 }
 
-export interface SessionSummary {
-  id: string;
-  title: string;
-  titleIsDefault?: true;
-  titleUpdatedAt?: string;
-  cwd: string;
-  phase: AgentRunPhase;
-  createdAt: string;
-  updatedAt: string;
-  active: boolean;
-}
-
-export interface TranscriptItem {
-  id: string;
-  kind: "user" | "assistant" | "tool" | "status" | "permission" | "notice";
-  timestamp: string;
-  text?: string;
-  englishText?: string;
-  images?: UserImage[];
-  presentation?: UserInputPresentation;
-  callId?: string;
-  name?: string;
-  ok?: boolean;
-  arguments?: unknown;
-}
+export type { SessionSummary, TranscriptItem } from "../workbench/session.js";
 
 interface OpenSession {
   loop: AgentLoop;

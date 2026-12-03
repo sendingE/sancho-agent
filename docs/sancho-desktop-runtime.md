@@ -11,6 +11,8 @@ Renderer → Electron Main → Runtime Host → model connection
                                     └─ MCP calls → local process or remote endpoint
 ```
 
+Electron Main calls the Sancho backend through the workbench backend interface. The interface carries requests and notifications between the shell and its backend. The Sancho backend still launches the bundled Host with the same arguments, shutdown behavior, and session data.
+
 The Electron Main and Runtime Host exchange newline-delimited JSON-RPC. Requests carry IDs and streaming notifications update their session and pane. After a renderer reconnect, the current Host state is installed before newer updates are applied. Reconnecting a view is separate from restarting an exited Host or resuming a program.
 
 Model conversations stay in a local history. Provider adapters convert the eligible history when building a request. The next provider can receive earlier user messages, attachments, and tool results.

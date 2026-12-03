@@ -2,7 +2,7 @@ import { installDialogFocus } from "./dialog-frame.js";
 import { canSetModelEffort, displayModelEffort, displayModelProvider, language, localizeDocument, sessionDisplayPhase, sessionDisplayTitle, t as translate } from "../i18n.js";
 import { standardPriceInputLimit } from "../../providers/bundled-model-limits.js";
 import type { DesktopLayoutState, LayoutNode, NativeWindowState, WorkspaceWindowState, PaneState } from "../layout-state.js";
-import type { SessionSummary } from "../../runtime-host/host.js";
+import type { SessionSummary } from "../../workbench/session.js";
 import { AgentPane, type OpenSession } from "./pane.js";
 import { parseComposerCommand } from "../composer-command.js";
 import { isSessionBusy, queuesComposerInput } from "./activity.js";
@@ -26,7 +26,7 @@ import { showShortcutSettings } from "./shortcut-settings.js";
 import { configurePromptKeys, installPromptKeys } from "./prompt-keys.js";
 import { copyBindings, copyActionLabel, effectiveCopyBindings } from "../copy-bindings.js";
 import { SessionSynchronizer, type SyncDiagnostic } from "../session-sync.js";
-import { syncPoint, type SessionSyncPoint } from "../../runtime-host/session-sync.js";
+import { syncPoint, type SessionSyncPoint } from "../../workbench/session-sync.js";
 import { WorkspaceTabStripController, handleWorkspaceTabsWheel } from "./workspace-tabs.js";
 
 interface DesktopSnapshot { state: DesktopLayoutState; nativeWindowId: string }

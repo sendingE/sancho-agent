@@ -1,14 +1,10 @@
 import { redactLogText, unfinishedSensitiveValue } from "../security/log-redaction.js";
+import type { FailedAttemptPreview } from "../workbench/session.js";
+
+export type { FailedAttemptPreview } from "../workbench/session.js";
 
 export const FAILED_PREVIEW_BYTES = 8 * 1024;
 const MAX_SESSIONS = 32;
-
-export interface FailedAttemptPreview {
-  readonly runId: string;
-  readonly attemptId: string;
-  readonly text: string;
-  readonly truncated: boolean;
-}
 
 /**
  * Host-local display cache. Never journal these records or add them to the
