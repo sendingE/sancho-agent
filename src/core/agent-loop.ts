@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
 import { WorkspaceBackupStore, type BackupResult } from "../backup/store.js";
 import { safeDiagnostic } from "../security/log-redaction.js";
 import { AgentStepper } from "../runtime/agent-stepper.js";
@@ -8,11 +9,12 @@ import type { ContextBudgetOptions } from "../runtime/context-budget.js";
 import { ContextBudgetError } from "../runtime/context-budget.js";
 import { classifyProviderError } from "../runtime/provider-error.js";
 import type { RetryOptions } from "../runtime/provider-retry.js";
-import { MemoryEventJournal, type EventJournal } from "../runtime/event-journal.js";
+import { FileEventJournal, MemoryEventJournal, type EventJournal } from "../runtime/event-journal.js";
 import type { AdmitInputRequest } from "../runtime/input-inbox.js";
 import { SessionController } from "../runtime/session-controller.js";
 import type { CancellationSource, CancellationTicket } from "../runtime/cancellation-audit.js";
 import { ActiveRunClock, StopPolicy, type CompletionGuard } from "../runtime/stop-policy.js";
+import { observeStop, type StopObservation } from "../runtime/stop-observation.js";
 import { ToolExecutor } from "../runtime/tool-executor.js";
 import type { AgentJournalRecord, AgentSessionState, InputAdmission, UserInputRecord, CompactionRequest, UserImage, UserInputPresentation } from "../runtime/types.js";
 import { BuiltinTools } from "../tools/builtin-tools.js";
@@ -64,6 +66,9 @@ export class AgentLoop {
   private readonly instructions: string;
   private readonly controller: SessionController;
   private readonly journal: EventJournal;
+  private readonly workspaceLeaseId: string | undefined;
+  private workspaceLease: (() => Promise<void>) | undefined;
+  private openingWorkspaceLease: Promise<void> | undefined;
   private readonly stepper: AgentStepper;
   private readonly stopPolicy: StopPolicy;
   private running = false;
@@ -77,6 +82,7 @@ export class AgentLoop {
   private readonly compactOptions = new Map<string, AgentRunOptions>();
   private admissionTail: Promise<unknown> = Promise.resolve();
   private generation = 0;
+  private stopGeneration = 0;
   private resetting = false;
   private disposed = false;
   private pendingCompactionAdmissions = 0;
@@ -94,6 +100,10 @@ export class AgentLoop {
     this.permissionPolicy = options.permissionPolicy ?? new SessionPermissionPolicy(this.sessionId, options.cwd);
     const journal = options.journal ?? new MemoryEventJournal(this.sessionId);
     this.journal = journal;
+    const ownsFileLease = journal instanceof FileEventJournal && journal.activate === FileEventJournal.prototype.activate
+      && journal.release === FileEventJournal.prototype.release && resolve(journal.cleanupLeaseHome) === resolve(this.backups.home);
+    this.workspaceLeaseId = ownsFileLease
+      ? undefined : `${process.pid}-${randomUUID()}`;
     this.tools = options.tools ?? new BuiltinTools({ ...(this.permissionPolicy instanceof SessionPermissionPolicy ? { permissions: this.permissionPolicy } : {}),
       networkAudit: async (event) => { await journal.append({ version: 1, id: randomUUID(), sessionId: this.sessionId, timestamp: new Date().toISOString(), type: "network_permission", details: event }); } });
     this.securityProfile = options.securityProfile ?? "workspace-write";
@@ -125,16 +135,43 @@ export class AgentLoop {
   }
 
   async initialize(): Promise<void> {
+    if (this.workspaceLeaseId && this.disposed) throw new Error("The agent session is closed.");
     await this.journal.activate?.(this.state().cwd);
-    try { await this.controller.initialize(); }
-    catch (error) { await this.journal.release?.(); throw error; }
+    try {
+      await this.protectWorkspaceBackups();
+      await this.controller.initialize();
+    } catch (error) {
+      // Once disposal begins, only its sandbox shutdown owns lease release.
+      if (!this.disposed) await this.releaseWorkspaceLease();
+      await this.journal.release?.();
+      throw error;
+    }
+  }
+
+  private async protectWorkspaceBackups(): Promise<void> {
+    const id = this.workspaceLeaseId;
+    if (!id) return; // The file journal already protects this backup home.
+    if (this.disposed) throw new Error("The agent session is closed.");
+    if (this.workspaceLease) return;
+    this.openingWorkspaceLease ??= this.backups.protectWorkspace(this.state().cwd, id)
+      .then(release => { this.workspaceLease = release; })
+      .catch(error => { throw new Error("Could not protect workspace backups. Check the Sancho data directory or wait for backup maintenance, then retry.", { cause: error }); })
+      .finally(() => { this.openingWorkspaceLease = undefined; });
+    await this.openingWorkspaceLease;
+  }
+
+  private async releaseWorkspaceLease(): Promise<void> {
+    await this.openingWorkspaceLease?.catch(() => undefined);
+    if (!this.workspaceLease) return;
+    await this.workspaceLease();
+    this.workspaceLease = undefined;
   }
 
   async reset(): Promise<void> {
     if (this.pendingConfigurations) await this.waitForConfiguration();
     this.checkBackupMaintenance();
     if (this.running || this.resetting || this.disposed) throw new Error("Cannot reset a running or closed agent session.");
-    this.resetting = true; this.generation++;
+    this.resetting = true; this.generation++; this.stopGeneration++;
     try {
       if (this.permissionPolicy instanceof SessionPermissionPolicy) this.permissionPolicy.revoke();
       await this.tools.sandbox.stop();
@@ -160,7 +197,8 @@ export class AgentLoop {
       await this.admissionTail;
       const idle = !this.running && !this.resetting && !this.disposed && !this.pendingCompactionAdmissions
         && !this.pendingInputs().length && !this.pendingCompactions().length && !this.backgroundProcesses().some(item => item.running);
-      return await operation(idle ? this.journal.cleanupLeaseId : undefined);
+      const leaseId = this.workspaceLeaseId ? (this.workspaceLease ? this.workspaceLeaseId : undefined) : this.journal.cleanupLeaseId;
+      return await operation(idle ? leaseId : undefined);
     } finally { this.backupMaintenance = false; this.wakeQueue(); }
   }
   async stopProcesses(id?: string): Promise<void> { await this.tools.sandbox.stop(id); }
@@ -168,14 +206,19 @@ export class AgentLoop {
     if (!this.tools.sandbox.stopBackground) throw new Error("The current executor cannot stop background processes separately.");
     return this.tools.sandbox.stopBackground();
   }
+  async revokeProcessLeases(): Promise<void> { await this.tools.sandbox.revokeProcessLeases?.(); }
   async dispose(): Promise<void> {
     this.disposed = true; this.generation++; this.cancel(undefined, "Session disposed.", "session_disposed");
+    if (this.permissionPolicy instanceof SessionPermissionPolicy) this.permissionPolicy.revoke();
+    this.tools.revokeTrust();
+    const leaseCleanup = Promise.allSettled([this.revokeProcessLeases()]);
     await this.configurationTail;
     await this.admissionTail; await this.waitForIdle().catch(() => undefined);
     await this.pauseWrite.catch(() => undefined);
-    if (this.permissionPolicy instanceof SessionPermissionPolicy) this.permissionPolicy.revoke();
-    this.tools.revokeTrust();
+    await leaseCleanup;
     await this.tools.sandbox.stop();
+    if (this.workspaceLease && this.backgroundProcesses().some(item => item.running)) throw new Error("Background process exit was not confirmed; workspace backups remain protected.");
+    await this.releaseWorkspaceLease();
     await this.journal.release?.();
   }
   revokeWorkspaceTrust(): void { this.tools.revokeTrust(); }
@@ -202,9 +245,21 @@ export class AgentLoop {
     return this.controller.pendingInputs();
   }
 
+  /** Capture before asynchronous request preparation or queue admission. */
+  captureInputAdmission(): () => void {
+    const generation = this.stopGeneration;
+    return () => {
+      if (generation !== this.stopGeneration || this.resetting || this.disposed) {
+        throw abortError("Session changed or stopped while preparing this request. Submit it again.");
+      }
+    };
+  }
+
   async steer(message: string, expectedRunId: string, options: SubmitInputOptions = {}): Promise<InputAdmission> {
+    const validate = this.captureInputAdmission();
     if (this.pendingConfigurations) await this.waitForConfiguration();
     if (this.activeRunIdValue === expectedRunId && this.activeRunReady) await this.activeRunReady;
+    validate();
     return this.controller.admitInput({
       text: message,
       ...(options.presentation ? { presentation: options.presentation } : {}),
@@ -212,22 +267,31 @@ export class AgentLoop {
       delivery: "steer",
       expectedRunId,
       ...(options.messageId ? { messageId: options.messageId } : {}),
-    });
+    }, validate);
   }
 
   async enqueue(message: string, options: SubmitInputOptions = {}): Promise<InputAdmission> {
+    const stillCurrent = this.captureInputAdmission();
     if (this.pendingConfigurations) await this.waitForConfiguration();
     this.checkBackupMaintenance();
     if (this.resetting || this.disposed) throw new Error("Session is resetting or closed.");
     const generation = this.generation;
-    const validate = () => { if (generation !== this.generation || this.disposed || this.resetting) throw abortError("Session changed before input was admitted."); };
-    const admission = await this.serializeAdmission(() => this.controller.admitInput({
-      text: message,
-      ...(options.presentation ? { presentation: options.presentation } : {}),
-      ...(options.images?.length ? { images: options.images } : {}),
-      delivery: "follow_up",
-      ...(options.messageId ? { messageId: options.messageId } : {}),
-    }, validate));
+    const validate = () => {
+      stillCurrent();
+      if (generation !== this.generation) throw abortError("Session changed before input was admitted.");
+    };
+    const admission = await this.serializeAdmission(async () => {
+      validate();
+      await this.protectWorkspaceBackups();
+      validate();
+      return this.controller.admitInput({
+        text: message,
+        ...(options.presentation ? { presentation: options.presentation } : {}),
+        ...(options.images?.length ? { images: options.images } : {}),
+        delivery: "follow_up",
+        ...(options.messageId ? { messageId: options.messageId } : {}),
+      }, validate);
+    });
     this.wakeQueue();
     return admission;
   }
@@ -238,16 +302,23 @@ export class AgentLoop {
 
   /** Returns admission promptly; completion is delivered through onCompaction/waitForIdle. */
   async compact(focus = "", options: AgentRunOptions = {}): Promise<CompactionRequest> {
+    const stillCurrent = this.captureInputAdmission();
     if (this.pendingConfigurations) await this.waitForConfiguration();
     this.checkBackupMaintenance();
     if (this.resetting || this.disposed) throw new Error("Session is resetting or closed.");
     const generation = this.generation;
-    const check = () => { if (generation !== this.generation || this.resetting || this.disposed) throw abortError("Session changed before compaction was admitted."); };
+    const check = () => {
+      stillCurrent();
+      if (generation !== this.generation) throw abortError("Session changed before compaction was admitted.");
+    };
     if (typeof focus !== "string" || focus.length > 32_000) throw new Error("Compaction focus must be a string of at most 32000 characters.");
     this.pendingCompactionAdmissions++;
     let request: CompactionRequest;
     try {
       request = await this.serializeAdmission(async () => {
+        check();
+        await this.protectWorkspaceBackups();
+        check();
         const binding = await this.stepper.identity(options.signal);
         options.signal?.throwIfAborted(); check();
         const admitted = await this.controller.queueCompaction(focus.replace(/\r\n/g, "\n").trim(), binding, check);
@@ -282,17 +353,41 @@ export class AgentLoop {
   }
 
   async resumeQueue(options: AgentRunOptions = {}): Promise<AgentRunResult | undefined> {
+    const stillCurrent = this.captureInputAdmission();
     if (this.pendingConfigurations) await this.waitForConfiguration();
     this.checkBackupMaintenance();
     if (this.running || this.resetting || this.disposed) throw new Error("Wait for the active operation to finish; a closed session cannot resume.");
-    await this.pauseWrite;
-    await this.controller.setQueuePaused(false);
-    this.pauseRequested = false;
+    const resumed = this.serializeAdmission(async () => {
+      await this.pauseWrite;
+      stillCurrent();
+      options.signal?.throwIfAborted();
+      if (this.running) return false;
+      await this.protectWorkspaceBackups();
+      stillCurrent();
+      options.signal?.throwIfAborted();
+      if (this.running) return false;
+      await this.controller.setQueuePaused(false, stillCurrent);
+      stillCurrent();
+      this.pauseRequested = false;
+      return true;
+    });
+    if (!await resumed) return undefined;
+    stillCurrent();
     return this.runQueued(options);
   }
 
   async waitForIdle(): Promise<void> {
     while (this.driver) { const task = this.driver; await task; if (this.driver === task) break; }
+  }
+
+  /** Observe only the driver or pause write current at the moment Stop is requested. */
+  observeRequestedStop(timeoutMs?: number): Promise<StopObservation> {
+    const driver = this.running ? this.driver : undefined;
+    const inspect = driver ? this.tools.sandbox.observeForegroundProcesses?.() : undefined;
+    return observeStop(driver ?? this.pauseWrite, () => {
+      const later = this.running && this.driver === driver ? this.tools.sandbox.observeForegroundProcesses?.()() ?? [] : [];
+      return [...new Set([...(inspect?.() ?? []), ...later])];
+    }, timeoutMs);
   }
 
   private hasPendingWork(): boolean {
@@ -358,10 +453,14 @@ export class AgentLoop {
   }
 
   cancel(runId = this.activeRunIdValue, reason = "Cancelled by user.", source: CancellationSource = "user"): boolean {
-    if (!this.running && !this.hasPendingWork() && !this.pendingCompactionAdmissions) return false;
     if (runId && runId !== this.activeRunIdValue) {
+      if (!this.activeRunIdValue) return false;
       throw new Error(`Cannot cancel run ${runId}; active run is ${this.activeRunIdValue}.`);
     }
+    // A request may already be preparing attachments before it becomes visible
+    // as local active/queued work. A stop must fence it even when idle.
+    this.stopGeneration++;
+    if (!this.running && !this.hasPendingWork() && !this.pendingCompactionAdmissions) return false;
     this.pauseRequested = true;
     this.generation++;
     const ticket = this.running ? this.requestCancellation(source) : this.controller.cancellationAudit.request(source, "queue");
@@ -390,7 +489,9 @@ export class AgentLoop {
   }
 
   async run(userMessage: string, options: AgentRunOptions = {}): Promise<AgentRunResult> {
+    const stillCurrent = this.captureInputAdmission();
     if (this.pendingConfigurations) await this.waitForConfiguration();
+    stillCurrent();
     this.checkBackupMaintenance();
     if (this.running || this.resetting || this.disposed) throw new Error("This AgentLoop is already running, resetting or closed.");
     const message = userMessage.trim();
@@ -401,7 +502,9 @@ export class AgentLoop {
   }
 
   async runQueued(options: AgentRunOptions = {}): Promise<AgentRunResult | undefined> {
+    const stillCurrent = this.captureInputAdmission();
     if (this.pendingConfigurations) await this.waitForConfiguration();
+    stillCurrent();
     if (this.backupMaintenance) return undefined;
     if (this.running || this.resetting || this.disposed || this.state().queuePaused) return undefined;
     return this.startChain(undefined, options);
@@ -440,10 +543,14 @@ export class AgentLoop {
           if (this.state().queuePaused && this.hasPendingWork()) throw new Error("The queue is paused. Resume or cancel queued work first.");
           await this.pauseWrite; signal.throwIfAborted();
           this.pauseRequested = false;
-          if (this.state().queuePaused) await this.controller.setQueuePaused(false);
-          if (this.hasPendingWork()) { await this.controller.admitInput({ text: message, delivery: "follow_up", ...(initial.presentation ? { presentation: initial.presentation } : {}), ...(initial.images?.length ? { images: initial.images } : {}) }); return undefined; }
+          if (this.state().queuePaused) await this.controller.setQueuePaused(false, () => signal.throwIfAborted());
+          signal.throwIfAborted();
+          if (this.hasPendingWork()) {
+            await this.controller.admitInput({ text: message, delivery: "follow_up", ...(initial.presentation ? { presentation: initial.presentation } : {}), ...(initial.images?.length ? { images: initial.images } : {}) }, () => signal.throwIfAborted());
+            return undefined;
+          }
           const runId = randomUUID(); this.activeRunIdValue = runId;
-          await this.controller.beginRun(runId, message, initial.images, initial.presentation);
+          await this.controller.beginRun(runId, message, initial.images, initial.presentation, () => signal.throwIfAborted());
           return runId;
         });
         this.activeRunReady = admission.then(() => undefined);
@@ -462,7 +569,7 @@ export class AgentLoop {
 
       while (!signal.aborted && !this.pauseRequested) {
         const runId = randomUUID();
-        const operation = await this.controller.beginNextOperation(runId);
+        const operation = await this.controller.beginNextOperation(runId, () => signal.throwIfAborted());
         if (!operation) break;
         if (operation.kind === "compact") {
           const ownOptions = this.compactOptions.get(operation.request.id) ?? options;
@@ -568,6 +675,7 @@ export class AgentLoop {
   }
 
   private async executeActiveRun(runId: string, options: AgentRunOptions): Promise<AgentRunResult> {
+    options.signal?.throwIfAborted();
     const observation = observeCancellation(options, () => { this.requestCancellation("external_signal"); });
     try { return await this.executeObservedRun(runId, observation.options); }
     finally { observation.dispose(); }
@@ -696,7 +804,9 @@ export class AgentLoop {
       });
       const batch = await executor.execute(step.turn.toolCalls, {
         beforeExecution: async (call) => {
-          if (backupAttempted || !["write_file", "run_command"].includes(call.name)) return;
+          if (!["write_file", "run_command"].includes(call.name)) return;
+          await this.protectWorkspaceBackups(); // A non-Git project may have enabled backups since the run began.
+          if (backupAttempted) return;
           backupAttempted = true;
           const workspace = this.controller.snapshot().cwd;
           let backup: BackupResult;

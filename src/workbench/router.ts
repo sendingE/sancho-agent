@@ -27,6 +27,10 @@ export class WorkbenchRouter implements WorkbenchBackend {
     native.onNotification = notification => this.onNotification?.(notification);
   }
 
+  recoveryIdentity(): object | undefined {
+    return this.native.recoveryIdentity();
+  }
+
   start(defaultWorkspace: string): Promise<void> {
     return this.native.start(defaultWorkspace);
   }

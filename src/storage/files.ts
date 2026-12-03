@@ -132,4 +132,21 @@ export async function leaseSession(home: string, sessionId: string, journal = jo
   return async () => { await unlink(path).catch(e => { if (!missing(e)) throw e; }); };
 }
 
+/** Same lease record and maintenance lock as file journals, without a journal path. */
+export async function leaseWorkspace(home: string, id: string, workspace: string): Promise<() => Promise<void>> {
+  assertId(id);
+  // A unique storage scope, never a journal or a session ID. Older cleanup
+  // readers also honor the embedded workspace on the standard lease record.
+  const directory = join(home, "storage", "leases", `workspace-${id}`);
+  const path = join(directory, `${id}.json`);
+  await safePath(home, path);
+  await withFileLock(join(home, "storage", "maintenance"), () =>
+    atomicWrite(home, path, JSON.stringify({ pid: process.pid, workspace })));
+  return async () => {
+    await safePath(home, path);
+    await unlink(path).catch(e => { if (!missing(e)) throw e; });
+    await rmdir(directory).catch(e => { if (!missing(e) && (e as NodeJS.ErrnoException).code !== "ENOTEMPTY") throw e; });
+  };
+}
+
 export async function canonicalRoot(path: string): Promise<string> { await mkdir(path, { recursive: true, mode: 0o700 }); return realpath(path); }

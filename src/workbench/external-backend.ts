@@ -14,6 +14,7 @@ import type { OpenSession, SessionSummary, TranscriptItem, WorkbenchApproval } f
 
 interface LiveSession {
   record: ExternalSessionRecord;
+  savingTranscript?: TranscriptItem[];
   tail: Promise<unknown>;
   job?: Promise<void>;
   connection?: ExternalAgentSession;
@@ -198,8 +199,23 @@ export class ExternalBackend {
 
   private async save(session: LiveSession, record: ExternalSessionRecord): Promise<void> {
     record.updatedAt = new Date().toISOString();
-    await this.#store.write(record);
-    session.record = record;
+    // Session saves are serialized, but the driver still delivers live
+    // output while a write awaits disk. Keep both transcript views in sync.
+    session.savingTranscript = record.transcript;
+    try {
+      await this.#store.write(record);
+      session.record = record;
+    } finally { delete session.savingTranscript; }
+  }
+
+  private updateTranscript(session: LiveSession, update: (transcript: TranscriptItem[]) => void): void {
+    const current = session.record.transcript;
+    update(current);
+    if (session.savingTranscript && session.savingTranscript !== current) update(session.savingTranscript);
+  }
+
+  private appendTranscript(session: LiveSession, entry: TranscriptItem): void {
+    this.updateTranscript(session, transcript => { transcript.push(entry); });
   }
 
   private summary(session: LiveSession): SessionSummary {
@@ -282,7 +298,7 @@ export class ExternalBackend {
       session.record.phase = "failed";
       session.record.paused = true;
       this.clearCancelTimer(session);
-      session.record.transcript.push(item("notice", `Could not save session state. The queue is paused. ${safeDiagnostic(error)}`));
+      this.appendTranscript(session, item("notice", `Could not save session state. The queue is paused. ${safeDiagnostic(error)}`));
       delete session.record.active;
       this.publish(session);
     }).finally(() => {
@@ -403,13 +419,16 @@ export class ExternalBackend {
       const next = { ...session.record };
       delete next.steering;
       if (notStarted) next.transcript = next.transcript.filter(message => message.id !== user.id);
-      if (uncertain) next.transcript = [...next.transcript, item("notice", uncertain)];
+      if (uncertain) {
+        next.transcript = [...next.transcript, item("notice", uncertain)];
+        next.paused = true;
+      }
       try { await this.save(session, next); }
       catch (error) {
         // The pre-admission record still exists. Avoid reporting the action
         // as unsent after a successful or ambiguous transport handoff.
         session.record.paused = true;
-        session.record.transcript.push(item("notice", `Could not save the steering result. ${safeDiagnostic(error)}`));
+        this.appendTranscript(session, item("notice", `Could not save the steering result. ${safeDiagnostic(error)}`));
         this.publish(session);
         if (notStarted) throw notStarted;
         return { accepted: true, messageId: input.id };
@@ -480,7 +499,7 @@ export class ExternalBackend {
         if (session.record.active?.id === active && session.connection) {
           session.cancelTimer = setTimeout(() => {
             if (session.record.active?.id !== active) return;
-            session.record.transcript.push(item("notice", "The agent did not confirm the stop request. Workbench closed its connection. Check the native session and any background processes."));
+            this.appendTranscript(session, item("notice", "The agent did not confirm the stop request. Workbench closed its connection. Check the native session and any background processes."));
             void this.retireConnection(session);
           }, this.options.stopConfirmationMs ?? 20_000);
           session.cancelTimer.unref();
@@ -553,22 +572,24 @@ export class ExternalBackend {
       this.flush(session);
       const id = session.toolIds.get(event.id) ?? randomUUID();
       session.toolIds.set(event.id, id);
-      const previous = session.record.transcript.findIndex(entry => entry.id === id);
       const tool: TranscriptItem = { ...item("tool", event.detail === undefined ? undefined : redactLogText(event.detail)), id, callId: id, name: redactLogText(event.title),
         ...(event.status === "running" ? {} : { ok: event.status === "completed" }) };
-      if (previous === -1) session.record.transcript.push(tool);
-      else session.record.transcript[previous] = tool;
+      this.updateTranscript(session, transcript => {
+        const previous = transcript.findIndex(entry => entry.id === id);
+        if (previous === -1) transcript.push(tool);
+        else transcript[previous] = tool;
+      });
       this.publish(session);
     } else if (event.kind === "notice") {
       this.flush(session);
-      session.record.transcript.push(item("notice", redactLogText(event.message)));
+      this.appendTranscript(session, item("notice", redactLogText(event.message)));
       this.publish(session);
     }
   }
 
   private flush(session: LiveSession): void {
     if (!session.streamingText) return;
-    session.record.transcript.push(item("assistant", redactLogText(session.streamingText)));
+    this.appendTranscript(session, item("assistant", redactLogText(session.streamingText)));
     session.streamingText = "";
   }
 

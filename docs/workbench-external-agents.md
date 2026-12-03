@@ -39,6 +39,7 @@ Workbench external-session records live under `workbench/sessions/` in your Sanc
 - Existing native sessions and the CLI keep their current data and runtime. External records have their own session IDs and bind to a single native conversation and executable. Moving a pane or reopening a layout keeps that identity. Session routing uses the saved record to preserve legacy native sessions with user-defined IDs.
 - One backend interface serves the existing desktop. Session operations that require a native-only feature stay with that backend. External launch configuration uses a verified executable path and fixed arguments, with no shell and no implicit model or account fallback.
 - Persist Workbench admission before sending. After a connection loss or an ambiguous acknowledgement, the input already attempted stays in history and later inputs stay paused. Explicit Stop pauses follow-ups, even if the active turn completes before the cancellation takes effect.
+- If Codex does not acknowledge an instruction added to an active turn, Workbench records the uncertainty and pauses queued messages until you resume them. It does not interrupt the active turn or send the added instruction again. Replies and tool updates received during the save stay visible and are kept when the updated transcript is installed.
 - The existing Context Tray remains the source of attached text and images. External approvals reflect choices from the target agent. Native authorization and rollback semantics remain owned by the runtime that performed the operation.
 - Manual external snapshots have independent storage. Workbench has no reason to snapshot every external chat or apply a native before-tool guarantee to it.
 
@@ -58,7 +59,8 @@ flowchart TD
     H -->|Explicit preflight rejection| I
     H --> J[Show live replies, tools, and requested approvals]
     J -->|Stop| K[Request native cancellation]
-    J -->|Completed| L[Save transcript and dispatch the next queued input]
+    J -->|Completed and queue unpaused| L[Save transcript and dispatch the next queued input]
+    J -->|Added instruction unconfirmed| P[Keep the current turn; pause the queue]
     K -->|Cancellation confirmed| M[Save cancellation and pause any remaining queue]
     J -->|Failure or lost connection| N[Keep attempted input and record failure or uncertainty]
     K -->|Outcome not confirmed| N

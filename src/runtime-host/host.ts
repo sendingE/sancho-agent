@@ -45,6 +45,7 @@ import { McpClientManager } from "../mcp/client-manager.js";
 import { McpConfigStore, type SaveMcpServerInput } from "../mcp/config-store.js";
 import { McpSecretStore, type McpAuthScheme } from "../mcp/secret-store.js";
 import type { SessionSyncPoint } from "./session-sync.js";
+import { FailedAttemptPreviews } from "./failed-attempt-preview.js";
 import type { TeamPaneAttachment } from "./team-pane-bridge.js";
 import { TeamSessions, isTeamWorker, type TeamChildRequest } from "./team-sessions.js";
 
@@ -90,6 +91,7 @@ interface PendingApproval {
 export class RuntimeHost {
   private readonly runtimeId = randomUUID();
   private readonly syncPoints = new Map<string, SessionSyncPoint>();
+  private readonly failedAttemptPreviews = new FailedAttemptPreviews();
   private permissionsUpdating = false;
   private permissionGeneration = 0;
   private readonly emitNotification: RuntimeHostOptions["emit"];
@@ -583,17 +585,19 @@ export class RuntimeHost {
   async shutdown(): Promise<void> {
     if (this.closed) { await Promise.allSettled([...this.runTasks]); return; }
     this.closed = true;
-    await this.backupControl.maintenance.close();
-    await this.maintenanceStarted;
-    await this.storage.maintenance.close();
     this.credentials.close();
     this.loginController?.abort();
     for (const approval of this.approvals.values()) approval.resolve(false);
     this.approvals.clear();
-    for (const session of this.sessions.values()) {
+    const leaseCleanup = Promise.allSettled([...this.sessions.values()].map(session => {
       session.permissions.revoke();
       session.loop.cancel(undefined, "Runtime Host shut down.", "host_shutdown");
-    }
+      return session.loop.revokeProcessLeases();
+    }));
+    await this.backupControl.maintenance.close();
+    await this.maintenanceStarted;
+    await this.storage.maintenance.close();
+    await leaseCleanup;
     await Promise.allSettled([...this.runTasks]);
     await Promise.all([...this.sessions.values()].map((session) => session.loop.dispose()));
     await this.mcp.closeAll();
@@ -898,7 +902,9 @@ export class RuntimeHost {
     const session = this.requiredSession(values);
     const persistenceError = session.loop.state().persistenceError;
     if (persistenceError) throw new JsonRpcError(-32020, persistenceError.message, persistenceError);
+    const stillCurrent = session.loop.captureInputAdmission();
     const { message, images, presentation } = await this.contextInput(values, session);
+    stillCurrent();
     signal?.throwIfAborted();
     if (session.loop.isRunning) throw new JsonRpcError(-32010, "Session is already running; steer or queue the message.");
     let resolveAdmission!: (runId: string | null) => void;
@@ -921,7 +927,9 @@ export class RuntimeHost {
   private async steerTurn(params: unknown): Promise<unknown> {
     const values = objectParams(params);
     const session = this.requiredSession(values);
+    const stillCurrent = session.loop.captureInputAdmission();
     const { message, images, presentation } = await this.contextInput(values, session);
+    stillCurrent();
     const runId = requiredString(values.runId, "runId");
     const admission = await session.loop.steer(message, runId, { images, ...(presentation ? { presentation } : {}) });
     this.emit("input/admitted", { sessionId: session.loop.sessionId, message, images, presentation, ...admission });
@@ -932,7 +940,9 @@ export class RuntimeHost {
   private async queueTurn(params: unknown): Promise<unknown> {
     const values = objectParams(params);
     const session = this.requiredSession(values);
+    const stillCurrent = session.loop.captureInputAdmission();
     const { message, images, presentation } = await this.contextInput(values, session);
+    stillCurrent();
     const admission = await session.loop.enqueue(message, { images, ...(presentation ? { presentation } : {}) });
     this.emit("input/admitted", { sessionId: session.loop.sessionId, message, images, presentation, ...admission });
     this.publishLocalTitle(session);
@@ -944,10 +954,19 @@ export class RuntimeHost {
     const values = objectParams(params);
     const session = this.requiredSession(values);
     const runId = optionalString(values.runId) ?? session.loop.activeRunId;
-    this.resolveApprovalsForSession(session.loop.sessionId, false);
+    const operationId = session.loop.state().activeCompactionId;
+    const alreadyStopping = session.activity?.phase === "stopping";
     const cancelled = session.loop.cancel(runId);
-    if (cancelled && runId && this.team) this.trackTask(this.team.cancelForParentRun(session.loop.sessionId, runId));
-    return { cancelled, runId };
+    if (cancelled) this.resolveApprovalsForSession(session.loop.sessionId, false);
+    if (cancelled && !alreadyStopping) {
+      if (session.loop.isRunning && session.activity?.phase !== "stopping") this.runEvents(session).onActivity?.({ phase: "stopping" });
+      if (runId && this.team) this.trackTask(this.team.cancelForParentRun(session.loop.sessionId, runId));
+      const observation = session.loop.observeRequestedStop();
+      this.trackTask(observation.then(result => {
+        this.emit("turn/stop_result", { sessionId: session.loop.sessionId, runId: runId ?? null, operationId, ...result });
+      }));
+    }
+    return { cancelled, runId, status: !cancelled ? "no_active_work" : session.loop.isRunning ? "stopping" : "pausing_queue" };
   }
 
   private async prepareTeamChild(request: TeamChildRequest): Promise<void> {
@@ -1119,10 +1138,13 @@ export class RuntimeHost {
     const sessionId = session.loop.sessionId;
     return {
         onBackup: (result, recordId) => this.emit("turn/backup", { sessionId, runId: session.loop.activeRunId, recordId, ...result }),
-        onRunStart: (message, images, presentation) => { onRunId?.(session.loop.activeRunId); this.emit("turn/started", { sessionId, runId: session.loop.activeRunId, message, images, presentation }); this.publishLocalTitle(session); },
+        onRunStart: (message, images, presentation) => { this.failedAttemptPreviews.clear(sessionId); onRunId?.(session.loop.activeRunId); this.emit("turn/started", { sessionId, runId: session.loop.activeRunId, message, images, presentation }); this.publishLocalTitle(session); },
         onModelAttempt: (attempt) => {
+          const runId = session.loop.activeRunId;
+          const failedAttempt = runId && attempt.purpose === "response" && attempt.phase === "failed"
+            ? this.failedAttemptPreviews.capture(sessionId, runId, attempt.id, session.streamingText) : undefined;
           if (attempt.purpose === "response" && attempt.phase !== "completed") session.streamingText = "";
-          this.emit("turn/model_attempt", { sessionId, runId: session.loop.activeRunId, ...attempt });
+          this.emit("turn/model_attempt", { sessionId, runId, ...attempt, ...(failedAttempt ? { failedAttempt } : {}) });
         },
         onCompaction: (event) => {
           const activeCompactionId = session.loop.state().activeCompactionId;
@@ -1161,6 +1183,7 @@ export class RuntimeHost {
           this.emit("tool/result", { sessionId, runId: session.loop.activeRunId, call, result });
         },
         onFollowUpStart: (followUp, inputId, images, presentation) => {
+          this.failedAttemptPreviews.clear(sessionId);
           onRunId?.(session.loop.activeRunId);
           session.streamingText = "";
           session.activity = { phase: "waiting_model", startedAt: Date.now(), updatedAt: Date.now() };
@@ -1188,7 +1211,7 @@ export class RuntimeHost {
     try { await operation; }
     catch (error) { this.emit("session/operation_error", { sessionId: session.loop.sessionId, message: formatError(error), state: session.loop.state() }); }
     finally {
-      if (!session.loop.isRunning) { session.streamingText = ""; delete session.activity; }
+      if (!session.loop.isRunning) { session.streamingText = ""; this.failedAttemptPreviews.clear(session.loop.sessionId); delete session.activity; }
       this.emit("session/updated", await this.describeOpenSession(session));
     }
   }
@@ -1196,6 +1219,7 @@ export class RuntimeHost {
   private async executeRun(session: OpenSession, message: string, images: UserImage[] = [], admission?: { resolve: (runId: string | null) => void; reject: (error: unknown) => void }, presentation?: UserInputPresentation): Promise<void> {
     const sessionId = session.loop.sessionId;
     let lastRunId: string | undefined;
+    this.failedAttemptPreviews.clear(sessionId);
     session.streamingText = "";
     session.activity = { phase: "waiting_model", startedAt: Date.now(), updatedAt: Date.now() };
     try {
@@ -1217,6 +1241,7 @@ export class RuntimeHost {
     } finally {
       if (!session.loop.isRunning) {
         this.resolveApprovalsForSession(sessionId, false);
+        this.failedAttemptPreviews.clear(sessionId);
         session.streamingText = "";
         delete session.activity;
       }
@@ -1456,12 +1481,14 @@ export class RuntimeHost {
       sync.snapshot++;
       this.syncPoints.set(sessionId, sync);
       const transcript = transcriptFromRecords(records);
+      const failedAttempt = !state.persistenceError ? this.failedAttemptPreviews.get(sessionId, state.activeRunId) : undefined;
       if (state.persistenceError) transcript.push({ id: `storage-${state.persistenceError.recordId}`, timestamp: state.persistenceError.occurredAt, kind: "status", text: state.persistenceError.message });
       return structuredClone({
         session: summaryFromState(state, records), state, transcript, sync,
         // Once assistant_turn is committed its text belongs to transcript; a
         // callback clearing the old live buffer may not have run yet.
         streamingText: state.phase === "sampling" && state.activeRunId ? session.streamingText : "",
+        ...(failedAttempt ? { failedAttempt } : {}),
         ...(session.activity && (state.activeRunId || state.activeCompactionId) ? { activity: session.activity } : {}),
         permissions: this.permissionsState(session),
         pendingApprovals: [...this.approvals.values()].filter(approval => approval.sessionId === sessionId)
@@ -1705,8 +1732,20 @@ function transcriptFromRecords(records: readonly AgentJournalRecord[]): Transcri
         admitted.add(input.id);
         items.push({ id: `input-${input.id}`, kind: "user", timestamp: record.timestamp, text: input.text, ...(presentationFrom(input.presentation) ? { presentation: presentationFrom(input.presentation)! } : {}), ...(Array.isArray(input.images) ? { images: input.images as UserImage[] } : {}) });
       }
+    } else if (record.type === "session_recovered" && Array.isArray(record.details.outputs)) {
+      const outcomes = record.details.outputs.map(asObject);
+      if (outcomes.some(output => ["unknown", "reported_success", "background_started"].includes(String(output?.outcome)))) {
+        items.push({ id: record.id, kind: "notice", timestamp: record.timestamp,
+          text: "上次执行有未完整记录的工具结果。请先核对实际结果，再决定是否重试。",
+          englishText: "Some tool results from the previous run were not fully recorded. Check the actual results before retrying." });
+      }
     } else if (record.type === "input_cancelled") {
       items.push({ id: record.id, kind: "notice", timestamp: record.timestamp, text: "一条排队输入已取消，未继续执行。", englishText: "A queued message was cancelled and did not run." });
+    } else if (record.type === "user_message") {
+      // Legacy and embedded writers can use this event instead of the input
+      // inbox. Replay already includes it in model context; display it too.
+      const text = optionalString(record.details.message);
+      if (text) items.push({ id: record.id, kind: "user", timestamp: record.timestamp, text });
     } else if (record.type === "run_started") {
       if (typeof record.details.inputId === "string" && admitted.has(record.details.inputId)) continue;
       const text = optionalString(record.details.message);

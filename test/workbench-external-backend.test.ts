@@ -298,6 +298,89 @@ describe("external workbench backend", () => {
     await vi.waitFor(async () => expect((await f.open(id)).state.phase).toBe("completed"));
   });
 
+  it("keeps the queue paused when steering acknowledgement times out but the active turn completes", async () => {
+    const steeringAttempts: string[] = [];
+    const f = await fixture({ async steer(input) {
+      steeringAttempts.push(input.text);
+      throw new Error("fixture: turn/steer reply timed out");
+    } });
+    const id = await f.create();
+    const admission = await f.start(id, "base turn");
+    const active = await f.waitForSend(0);
+    await f.backend.request(id, "turn/queue", { message: "queued follow-up" });
+
+    await expect(f.backend.request(id, "turn/steer", { runId: admission.messageId, message: "extra instruction" }))
+      .resolves.toMatchObject({ accepted: true });
+    const uncertain = await f.open(id);
+    expect(uncertain.state.activeRunId).toBe(admission.messageId);
+    expect(uncertain.transcript).toContainEqual(expect.objectContaining({ kind: "notice", text: expect.stringContaining("did not acknowledge") }));
+    active.finish("completed");
+
+    await vi.waitFor(async () => expect((await f.store.read(id)).phase).toBe("completed"));
+    const saved = await f.store.read(id);
+    expect(saved.paused).toBe(true);
+    expect(saved.active).toBeUndefined();
+    expect(saved.pending.map(input => input.text)).toEqual(["queued follow-up"]);
+    expect((await f.open(id)).state.queuePaused).toBe(true);
+    expect(f.sent.map(call => call.input.text)).toEqual(["base turn"]);
+    expect(steeringAttempts).toEqual(["extra instruction"]);
+
+    await f.backend.request(id, "session/queue/resume", {});
+    const next = await f.waitForSend(1);
+    expect(next.input.text).toBe("queued follow-up");
+    next.finish();
+    await vi.waitFor(async () => expect((await f.open(id)).state).toMatchObject({ phase: "completed", activeRunId: null, queuePaused: false }));
+    expect(f.sent.map(call => call.input.text)).toEqual(["base turn", "queued follow-up"]);
+    expect(steeringAttempts).toEqual(["extra instruction"]);
+  });
+
+  it("preserves streamed text and a tool update received during the steering admission write", async () => {
+    const f = await fixture({ async steer() {} });
+    const id = await f.create();
+    const admission = await f.start(id, "base turn");
+    const active = await f.waitForSend(0);
+    const connection = f.connection(id);
+    let release!: () => void;
+    const writeGate = new Promise<void>(resolve => { release = resolve; });
+    let writing = false;
+    const write = ExternalSessionStore.prototype.write;
+    const spy = vi.spyOn(ExternalSessionStore.prototype, "write").mockImplementation(async function (record) {
+      await write.call(this, record);
+      if (record.id === id && record.steering?.runId === admission.messageId) {
+        writing = true;
+        await writeGate;
+      }
+    });
+
+    const steer = f.backend.request(id, "turn/steer", { runId: admission.messageId, message: "extra instruction" });
+    try {
+      await vi.waitFor(() => expect(writing).toBe(true));
+      connection.emit({ kind: "text", text: "Still " });
+      connection.emit({ kind: "text", text: "working" });
+      connection.emit({ kind: "tool", id: "fixture-tool", title: "Fixture tool", status: "running" });
+      connection.emit({ kind: "tool", id: "fixture-tool", title: "Fixture tool", detail: "Fixture result", status: "completed" });
+
+      const during = (await f.open(id)).transcript.filter(item => item.kind === "assistant" || item.kind === "tool");
+      expect(during).toMatchObject([
+        { kind: "assistant", text: "Still working" },
+        { kind: "tool", name: "Fixture tool", text: "Fixture result", ok: true },
+      ]);
+      release();
+      await expect(steer).resolves.toMatchObject({ accepted: true });
+      expect((await f.open(id)).transcript.filter(item => item.kind === "assistant" || item.kind === "tool")).toEqual(during);
+
+      active.finish();
+      await vi.waitFor(async () => expect((await f.open(id)).state.phase).toBe("completed"));
+      const saved = await f.store.read(id);
+      expect(saved.transcript.filter(item => item.kind === "assistant" || item.kind === "tool")).toEqual(during);
+      expect(saved.transcript.filter(item => item.kind === "user").map(item => item.text)).toEqual(["base turn", "extra instruction"]);
+    } finally {
+      release();
+      await steer.catch(() => undefined);
+      spy.mockRestore();
+    }
+  });
+
   it("retains a known pre-dispatch rejection for manual retry without a duplicate user entry", async () => {
     const f = await fixture();
     const id = await f.create();

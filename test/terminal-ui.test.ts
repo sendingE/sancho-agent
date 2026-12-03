@@ -151,6 +151,38 @@ describe("terminal UI", () => {
     expect(capture.read()).toContain("Queued for the next run");
   });
 
+  it("keeps the TUI open when Ctrl+C rejects an in-flight queue admission", async () => {
+    const cwd = await temporaryDirectory(), input = new PassThrough(), capture = outputCapture();
+    const firstGate = deferred<void>(), entered = deferred<void>(), release = deferred<void>();
+    const provider = new InteractiveProvider([finalTurn("aborted")], firstGate.promise);
+    const loop = new AgentLoop({ provider, cwd, approve: async () => false, sessionId: "tui-stale-queue" });
+    await loop.initialize();
+    const ui = new TerminalUi({ input, output: capture.stream });
+    const chat = ui.chat(loop, provider as unknown as InteractiveModelProvider, cwd);
+    try {
+      input.write("start\n");
+      await provider.firstStarted.promise;
+      const owner = loop as unknown as { serializeAdmission(operation: () => Promise<unknown>): Promise<unknown> };
+      const serial = owner.serializeAdmission.bind(owner);
+      vi.spyOn(owner, "serializeAdmission").mockImplementationOnce(async operation => {
+        entered.resolve(); await release.promise;
+        return serial(operation);
+      });
+      input.write("/queue old\n");
+      await entered.promise;
+      process.emit("SIGINT", "SIGINT");
+      release.resolve();
+      firstGate.resolve();
+      await waitFor(() => capture.read().includes("Session changed or stopped"));
+      input.write("/pending\n");
+      await waitFor(() => capture.read().includes("No pending input."));
+      expect(loop.pendingInputs()).toEqual([]);
+      expect(provider.requests).toHaveLength(1);
+    } finally {
+      release.resolve(); firstGate.resolve(); input.write("/exit\n"); await chat; ui.close();
+    }
+  });
+
   it("S01 handles /stop locally during a Turn without cancelling or queueing model input", async () => {
     const cwd = await temporaryDirectory(), input = new PassThrough(), capture = outputCapture();
     const firstGate = deferred<void>();
@@ -379,11 +411,9 @@ function deferred<T>() {
 }
 
 async function waitFor(predicate: () => boolean): Promise<void> {
-  for (let attempt = 0; attempt < 100; attempt++) {
-    if (predicate()) return;
-    await new Promise<void>((resolve) => setImmediate(resolve));
-  }
-  throw new Error("Timed out waiting for terminal UI state.");
+  // Backup eligibility may involve filesystem and Git work before admission.
+  // Event loop iteration counts do not bound that I/O.
+  await vi.waitFor(() => expect(predicate()).toBe(true), { timeout: 3_000, interval: 5 });
 }
 
 async function temporaryDirectory(): Promise<string> {

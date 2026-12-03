@@ -21,8 +21,10 @@ describe("Workbench backend routing", () => {
       createdAt: "2020-01-01T00:00:00.000Z", updatedAt: "2020-01-01T00:00:00.000Z",
     } satisfies SessionSummary;
     const initialized = { server: { runtimeId: "native-instance" }, sessions: [nativeSession], auth: { loggedIn: false } };
+    let nativeIdentity: object | undefined;
     const native: WorkbenchBackend = {
-      onNotification: undefined, start: vi.fn(async () => {}), stop: vi.fn(async () => {}),
+      onNotification: undefined, recoveryIdentity: () => nativeIdentity,
+      start: vi.fn(async () => { nativeIdentity = {}; }), stop: vi.fn(async () => { nativeIdentity = undefined; }),
       request: vi.fn(async method => {
         if (method === "initialize") return initialized;
         if (method === "session/list") return { sessions: [nativeSession] };
@@ -37,14 +39,18 @@ describe("Workbench backend routing", () => {
     const receive = vi.fn();
     router.onNotification = receive;
     try {
+      expect(router.recoveryIdentity()).toBeUndefined();
       await router.start(home);
       expect(native.start).toHaveBeenCalledWith(home);
+      expect(router.recoveryIdentity()).toBeDefined();
+      expect(router.recoveryIdentity()).toBe(nativeIdentity);
       expect(await router.request("initialize")).toEqual(initialized);
       expect(await router.request("workbench/agents")).toEqual([{ id: "codex", label: "Codex", command: "codex" }]);
 
       const opened = await router.request("workbench/session/create", { agent: "codex", cwd: home, executable: process.execPath }) as OpenSession;
       expect(opened.session.backend).toBe("codex");
       expect(opened.sync?.runtimeId).toBe("native-instance");
+      expect(router.recoveryIdentity()).toBe(nativeIdentity);
       expect(connect).not.toHaveBeenCalled();
       expect(await router.request("session/open", { sessionId: opened.session.id })).toMatchObject({ session: opened.session });
       expect(await router.request("session/list")).toMatchObject({ sessions: [opened.session, nativeSession] });
@@ -61,6 +67,7 @@ describe("Workbench backend routing", () => {
       expect((await router.request("initialize") as typeof initialized).auth).toEqual(initialized.auth);
     } finally { await router.stop(); }
     expect(native.stop).toHaveBeenCalledTimes(1);
+    expect(router.recoveryIdentity()).toBeUndefined();
   });
 
   it("inherits native profile location without giving a child Workbench or unrelated API credentials", () => {

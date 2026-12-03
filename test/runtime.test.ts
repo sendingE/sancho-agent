@@ -185,6 +185,79 @@ describe("durable runtime", () => {
     expect(String(output?.output)).not.toContain("side-effect status is unknown");
   });
 
+  it("recovers parallel tool outcomes independently of the most recent approval phase", async () => {
+    const cwd = await temporaryDirectory("sancho-recovery-parallel-");
+    const journal = new MemoryEventJournal("recovery-parallel");
+    const call = (id: string): ToolCall => ({ ...toolCall("write_file", { path: `${id}.txt`, content: "fixture" }), callId: id });
+    const [running, waiting, completed] = [call("running"), call("waiting"), call("completed")] as const;
+    const controller = new SessionController({ sessionId: journal.sessionId, cwd, journal });
+    await controller.initialize();
+    await controller.planToolBatch([running, waiting, completed], true);
+    await controller.recordToolStarted(running);
+    await journal.append({ version: 1, id: "approval", sessionId: journal.sessionId, timestamp: new Date().toISOString(),
+      type: "approval_requested", details: { callId: waiting.callId } });
+    await journal.append({ version: 1, id: "settled", sessionId: journal.sessionId, timestamp: new Date().toISOString(),
+      type: "tool_audit", details: { callId: completed.callId, stage: "settled", details: { outcome: "succeeded", dispatched: true, resultOk: true } } });
+    const resumed = new SessionController({ sessionId: journal.sessionId, cwd, journal });
+    await resumed.initialize();
+    expect((await journal.read()).at(-1)?.details.outputs).toMatchObject([
+      { callId: "running", outcome: "unknown" }, { callId: "waiting", outcome: "not_executed" }, { callId: "completed", outcome: "reported_success" },
+    ]);
+  });
+
+  it("treats a journal gap after planning as lost evidence, not proof of a non-start", async () => {
+    const cwd = await temporaryDirectory("sancho-recovery-gap-");
+    const journal = new FileEventJournal({ sessionId: "recovery-gap", directory: cwd });
+    const controller = new SessionController({ sessionId: journal.sessionId, cwd, journal });
+    const call = toolCall("write_file", { path: "fixture.txt", content: "example" });
+    await controller.initialize();
+    await controller.planToolBatch([call], false);
+    const intact = await readFile(journal.filePath, "utf8");
+    const damaged = intact + '{"type":"tool_execution_sta';
+    await writeFile(journal.filePath, damaged);
+    const resumed = new SessionController({ sessionId: journal.sessionId, cwd, journal });
+    await resumed.initialize();
+    expect((await journal.read()).at(-1)?.details.outputs).toMatchObject([{ callId: call.callId, outcome: "unknown" }]);
+    expect((await readFile(journal.filePath, "utf8")).startsWith(damaged + "\n")).toBe(true);
+    await new SessionController({ sessionId: journal.sessionId, cwd, journal }).initialize();
+    expect((await journal.read()).filter(record => record.type === "session_recovered")).toHaveLength(1);
+  });
+
+  it("does not assign a previous run's late audit to a reused call id", async () => {
+    const cwd = await temporaryDirectory("sancho-recovery-audit-run-");
+    const journal = new MemoryEventJournal("recovery-audit-run");
+    const controller = new SessionController({ sessionId: journal.sessionId, cwd, journal });
+    const command = toolCall("run_command", { command: "unused fixture" });
+    const background = { ...command, callId: "background-fixture" };
+    await controller.beginRun("current", "fixture");
+    await controller.planToolBatch([command, background], true);
+    const event = { version: 1 as const, sessionId: journal.sessionId, timestamp: new Date().toISOString(), type: "tool_audit" as const };
+    await journal.append({ ...event, id: "late", details: { runId: "previous", callId: command.callId, stage: "settled",
+      details: { outcome: "succeeded", dispatched: true, resultOk: true } } });
+    await journal.append({ ...event, id: "launch", details: { runId: "current", callId: background.callId, stage: "settled",
+      details: { outcome: "background_started", dispatched: true } } });
+
+    await new SessionController({ sessionId: journal.sessionId, cwd, journal }).initialize();
+    expect((await journal.read()).at(-1)?.details.outputs).toMatchObject([
+      { callId: command.callId, outcome: "not_executed" }, { callId: background.callId, outcome: "background_started" },
+    ]);
+  });
+
+  it("does not mark a later, intact plan uncertain because of an earlier gap", async () => {
+    const cwd = await temporaryDirectory("sancho-recovery-old-gap-");
+    const journal = new FileEventJournal({ sessionId: "recovery-old-gap", directory: cwd });
+    const controller = new SessionController({ sessionId: journal.sessionId, cwd, journal });
+    const call = toolCall("write_file", { path: "fixture.txt", content: "example" });
+    await controller.beginRun("current", "fixture");
+    const beforePlan = await readFile(journal.filePath, "utf8");
+    await controller.planToolBatch([call], false);
+    const plan = (await readFile(journal.filePath, "utf8")).slice(beforePlan.length);
+    await writeFile(journal.filePath, beforePlan + '{"unreadable":\n' + plan);
+
+    await new SessionController({ sessionId: journal.sessionId, cwd, journal }).initialize();
+    expect((await journal.read()).at(-1)?.details.outputs).toMatchObject([{ callId: call.callId, outcome: "not_executed" }]);
+  });
+
   // Real file effects use the macOS-only sandbox; Linux exercises policy and
   // recovery unit tests without substituting unsandboxed host execution.
   it.skipIf(process.platform !== "darwin")("persists the authorization request and decision before a mutating tool result", async () => {
