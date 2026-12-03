@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { resolveSanchoHome } from "../auth/store.js";
-import { assertId, atomicWrite, digest, ensureDirectory, missing, names, readRegular, safePath, withFileLock } from "../storage/files.js";
+import { assertId, atomicWrite, digest, ensureDirectory, leaseWorkspace, missing, names, readRegular, safePath, withFileLock } from "../storage/files.js";
 
 export type BackupMode = "auto" | "on" | "off";
 export interface BackupStatus { workspace: string; mode: BackupMode; enabled: boolean; gitManaged: boolean | null; directory: string }
@@ -74,17 +74,39 @@ export class WorkspaceBackupStore {
     return withFileLock(join(directory, "capture"), operation, waitMs);
   }
 
-  async status(cwd: string, signal?: AbortSignal): Promise<BackupStatus> {
-    const workspace = await realpath(cwd), directory = this.directory(workspace);
+  private async mode(directory: string): Promise<BackupMode> {
     let mode: BackupMode = "auto";
     try {
       const config = JSON.parse((await readRegular(this.home, join(directory, "settings.json"))).toString());
       if (config.version !== 1 || !["auto", "on", "off"].includes(config.mode)) throw new Error("Invalid backup settings.");
       mode = config.mode;
     } catch (error) { if (!missing(error)) throw error; }
+    return mode;
+  }
+
+  async status(cwd: string, signal?: AbortSignal): Promise<BackupStatus> {
+    const workspace = await realpath(cwd), directory = this.directory(workspace);
+    const mode = await this.mode(directory);
     // Explicitly off does not require a working Git installation/repository.
     const gitManaged = mode === "off" ? null : await isGitWorkspace(workspace, signal);
     return { workspace, mode, enabled: mode === "on" || (mode === "auto" && gitManaged === true), gitManaged, directory };
+  }
+
+  /** Protect existing backups even if capture was later switched off. Without backups or enabled capture, avoid writing to disk. */
+  async protectWorkspace(cwd: string, leaseId: string): Promise<(() => Promise<void>) | undefined> {
+    const workspace = await realpath(cwd).catch(error => { if (!missing(error)) throw error; return undefined; });
+    if (!workspace) return undefined;
+    const directory = this.directory(workspace);
+    await safePath(this.home, directory);
+    for (const name of ["activity.json", "snapshots", "repository.git"]) {
+      const exists = await lstat(join(directory, name)).then(() => true, error => { if (!missing(error)) throw error; return false; });
+      if (exists) return leaseWorkspace(this.home, leaseId, workspace);
+    }
+    // A missing or broken Git installation is still reported on snapshot
+    // capture. With no backup data to protect, probe failure creates no lease.
+    const mode = await this.mode(directory).catch(() => undefined);
+    const enabled = mode === "on" || (mode === "auto" && await isGitWorkspace(workspace).catch(() => false));
+    if (enabled) return leaseWorkspace(this.home, leaseId, workspace);
   }
 
   async configure(cwd: string, mode: BackupMode): Promise<BackupStatus> {
