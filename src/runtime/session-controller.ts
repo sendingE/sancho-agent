@@ -9,6 +9,7 @@ import { asJournalWriteError, type JournalWriteError } from "./journal-error.js"
 import { contextHash, type ContextPreparation } from "./context-manager.js";
 import { CancellationAudit, unconfirmedCancellations } from "./cancellation-audit.js";
 import { firstInputTitle, isUserInputEvent } from "./session-title.js";
+import { recoverToolOutputs } from "./recovery-evidence.js";
 import type {
   AgentJournalEventType,
   AgentJournalRecord,
@@ -100,7 +101,10 @@ export class SessionController {
     if (!this.initialization) {
       this.initialization = this.enqueueMutation(async () => {
         if (this.initialized) return;
-        const records = await this.options.journal.read();
+        const journal = this.options.journal;
+        const { records, recordsBeforeLastGap } = journal.readForRecovery
+          ? await journal.readForRecovery()
+          : { records: await journal.read(), recordsBeforeLastGap: undefined };
         this.hasUserInput = records.some(record => isUserInputEvent(record.type));
         const latest = records.at(-1);
         if (!latest) {
@@ -115,7 +119,7 @@ export class SessionController {
           );
         }
         this.initialized = true;
-        await this.recoverInterruptedTurnWithinMutation();
+        await this.recoverInterruptedTurnWithinMutation(records, recordsBeforeLastGap);
         if (this.state.activeCompactionId) {
           const operationId = this.state.activeCompactionId;
           const saved = records.some(r => r.type === "context_compacted" && r.details.operationId === operationId);
@@ -157,9 +161,10 @@ export class SessionController {
     });
   }
 
-  async beginRun(runId: string, message: string, images?: UserImage[], presentation?: UserInputPresentation): Promise<void> {
+  async beginRun(runId: string, message: string, images?: UserImage[], presentation?: UserInputPresentation, validate?: () => void): Promise<void> {
     await this.initialize();
     await this.enqueueMutation(async () => {
+      validate?.();
       this.assertWritable();
       if (this.state.activeRunId || this.state.activeCompactionId) throw new Error("Session already has an active operation.");
       const text = message.trim();
@@ -191,9 +196,10 @@ export class SessionController {
     });
   }
 
-  async beginNextOperation(runId: string): Promise<QueuedOperation | undefined> {
+  async beginNextOperation(runId: string, validate?: () => void): Promise<QueuedOperation | undefined> {
     await this.initialize();
     return this.enqueueMutation(async () => {
+      validate?.();
       this.assertWritable();
       if (this.state.queuePaused) return undefined;
       if (this.state.activeRunId || this.state.activeCompactionId) throw new Error("Session already has an active operation.");
@@ -222,9 +228,12 @@ export class SessionController {
     });
   }
 
-  async setQueuePaused(paused: boolean): Promise<void> {
+  async setQueuePaused(paused: boolean, validate?: () => void): Promise<void> {
     await this.initialize();
-    await this.enqueueMutation(() => this.commit(paused ? "queue_paused" : "queue_resumed", {}));
+    await this.enqueueMutation(() => {
+      validate?.();
+      return this.commit(paused ? "queue_paused" : "queue_resumed", {});
+    });
   }
 
   async invalidateCompactions(): Promise<void> {
@@ -502,7 +511,9 @@ export class SessionController {
     }
   }
 
-  private async recoverInterruptedTurnWithinMutation(): Promise<void> {
+  private async recoverInterruptedTurnWithinMutation(
+    records: readonly AgentJournalRecord[], recordsBeforeLastGap: number | null | undefined,
+  ): Promise<void> {
     if (
       !this.state.activeRunId &&
       !isInterruptedPhase(this.state.phase) &&
@@ -512,15 +523,7 @@ export class SessionController {
     }
     const interruptedPhase = this.state.phase;
     const runId = this.state.activeRunId;
-    const outputs: JsonObject[] = this.state.pendingToolCalls.map((call) => ({
-      callId: call.callId,
-      output:
-        interruptedPhase === "awaiting_approval"
-          ? "The previous run stopped while awaiting approval; this tool was not executed."
-          : this.state.startedToolCallIds.includes(call.callId)
-            ? "The previous run stopped after tool execution began but before Sancho recorded the result; side-effect status is unknown. Inspect the workspace before retrying."
-            : "The previous run stopped before this tool began executing; it was not executed.",
-    }));
+    const outputs = recoverToolOutputs(this.state.pendingToolCalls, records, this.state.startedToolCallIds, recordsBeforeLastGap, runId);
     const requeuedInputIds = runId ? this.pendingSteerIds(runId) : [];
     await this.commit("session_recovered", {
       interruptedPhase,

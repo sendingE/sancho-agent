@@ -12,6 +12,8 @@ export interface EventJournal {
   readonly sessionId: string;
   readonly writeFailure?: JournalWriteError | undefined;
   read(): Promise<AgentJournalRecord[]>;
+  /** Optional provenance for interpreting omissions during restart recovery. */
+  readForRecovery?(): Promise<JournalRecoveryRead>;
   /** Capture a read-only projection before the next journal write can start. Callback must be synchronous. */
   capture?<T>(project: (records: AgentJournalRecord[]) => T): Promise<T>;
   append(record: AgentJournalRecord): Promise<void>;
@@ -20,6 +22,12 @@ export interface EventJournal {
   activate?(workspace?: string): Promise<void>;
   readonly cleanupLeaseId?: string;
   release?(): Promise<void>;
+}
+
+export interface JournalRecoveryRead {
+  records: AgentJournalRecord[];
+  /** Valid record count preceding the last line skipped for malformed JSON. */
+  recordsBeforeLastGap: number | null;
 }
 
 export function teamWorkerParentSessionId(records: readonly AgentJournalRecord[]): string | undefined {
@@ -40,6 +48,10 @@ export class MemoryEventJournal implements EventJournal {
 
   async read(): Promise<AgentJournalRecord[]> {
     return structuredClone(this.records);
+  }
+
+  async readForRecovery(): Promise<JournalRecoveryRead> {
+    return { records: await this.read(), recordsBeforeLastGap: null };
   }
 
   async capture<T>(project: (records: AgentJournalRecord[]) => T): Promise<T> {
@@ -100,21 +112,28 @@ export class FileEventJournal implements EventJournal {
 
   read(): Promise<AgentJournalRecord[]> { return this.serialize(() => this.readFile()); }
 
+  readForRecovery(): Promise<JournalRecoveryRead> { return this.serialize(() => this.readRecoveryFile()); }
+
   capture<T>(project: (records: AgentJournalRecord[]) => T): Promise<T> {
     return this.serialize(async () => project(await this.readFile()));
   }
 
   private async readFile(): Promise<AgentJournalRecord[]> {
+    return (await this.readRecoveryFile()).records;
+  }
+
+  private async readRecoveryFile(): Promise<JournalRecoveryRead> {
     let contents: string;
     try {
       contents = await readFile(this.filePath, "utf8");
     } catch (error) {
-      if (isNodeError(error, "ENOENT")) return [];
+      if (isNodeError(error, "ENOENT")) return { records: [], recordsBeforeLastGap: null };
       throw error;
     }
 
     const records: AgentJournalRecord[] = [];
     let firstMalformedLine: number | undefined;
+    let recordsBeforeLastGap: number | null = null;
     for (const [index, line] of contents.split("\n").entries()) {
       if (!line.trim()) continue;
       let value: unknown;
@@ -124,6 +143,7 @@ export class FileEventJournal implements EventJournal {
         // A malformed physical line must not hide later, independently saved
         // records. Keep the original bytes; never print the line's contents.
         firstMalformedLine ??= index + 1;
+        recordsBeforeLastGap = records.length;
         continue;
       }
       if (!isJournalRecord(value)) {
@@ -139,7 +159,7 @@ export class FileEventJournal implements EventJournal {
         `Invalid Sancho session journal at ${this.filePath}:${firstMalformedLine}: malformed JSON.`,
       );
     }
-    return records;
+    return { records, recordsBeforeLastGap };
   }
 
   async append(record: AgentJournalRecord): Promise<void> {

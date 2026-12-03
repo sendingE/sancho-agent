@@ -4,6 +4,8 @@
 
 Select **New session** and choose the current, a recent, or another project folder. Use tabs and split panes to keep sessions visible side by side. Closing a pane keeps its history and may leave a running turn active. Use **Stop** to request cancellation.
 
+If the workbench view fails while the Runtime Host is still running, Sancho can reload the view once and reconnect to its sessions without resending your messages. Any short **Incomplete response** preview is temporary and is not part of the conversation. See [desktop recovery](desktop-recovery.md) for the limits and manual fallback.
+
 | Action | Default shortcut |
 | --- | --- |
 | New tab or close view | Command-T or Command-W |

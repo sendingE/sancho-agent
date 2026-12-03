@@ -16,6 +16,7 @@ import type { CompactionRequest } from "../../runtime/types.js";
 import { parseComposerCommand } from "../composer-command.js";
 import { ComposerCommands } from "./composer-commands.js";
 import type { SessionSyncPoint } from "../../runtime-host/session-sync.js";
+import type { FailedAttemptPreview } from "../../runtime-host/failed-attempt-preview.js";
 import type { SyncStatus } from "../session-sync.js";
 
 const permissionPresets = {
@@ -37,6 +38,7 @@ export interface OpenSession {
   state: { activeRunId: string | null; phase: string; persistenceError?: JournalFailureInfo; activeCompactionId?: string | null; compactions?: CompactionRequest[]; queuePaused?: boolean };
   transcript: TranscriptItem[];
   streamingText?: string;
+  failedAttempt?: FailedAttemptPreview;
   config: { provider?: string; model: string; reasoningEffort: string | null; longContext?: boolean };
   permissions?: SessionPermissions;
   pendingApprovals?: ApprovalRequest[];
@@ -142,6 +144,7 @@ export class AgentPane {
   private get submissionStartedAt(): number { return this.state.sessionId ? AgentPane.admissions.get(this.state.sessionId) ?? Date.now() : Date.now(); }
   private disconnected = false;
   private stream: HTMLElement | undefined;
+  private failedAttemptView: HTMLElement | undefined;
   private readonly tools = new Map<string, HTMLDetailsElement>();
   private readonly noticeIds = new Set<string>();
   private readonly userInputIds = new Set<string>();
@@ -359,7 +362,7 @@ export class AgentPane {
     this.state.sessionId = state.sessionId; this.state.cwd = state.cwd; this.state.draft = state.draft; this.state.scrollTop = state.scrollTop;
     this.state.draftRevision = state.draftRevision ?? crypto.randomUUID();
     this.prompt.value = state.draft; this.contextComposer.replace(state.contextClipIds ?? [], false, state.contextOriginalImageIds ?? []);
-    this.messages.replaceChildren(); this.tools.clear(); this.recovery.classList.add("hidden"); this.tailButton.classList.add("hidden");
+    this.messages.replaceChildren(); this.failedAttemptView = undefined; this.tools.clear(); this.recovery.classList.add("hidden"); this.tailButton.classList.add("hidden");
     this.setApprovals([]); this.setSyncStatus("syncing");
   }
 
@@ -391,6 +394,7 @@ export class AgentPane {
         for (const image of item.images ?? []) content.append(imageElement(image, { sessionId: opened.session.id, messageId: item.id, workspace: this.state.cwd }));
       }
     }
+    this.renderFailedAttempt(opened.failedAttempt);
     if (opened.streamingText) { this.streamText = opened.streamingText; this.stream = this.message("assistant", opened.streamingText); }
     if (opened.state.activeRunId && !opened.activity) opened.activity = { phase: "waiting_model", startedAt: Date.now(), updatedAt: Date.now() };
     this.restoreScroll(top);
@@ -443,6 +447,23 @@ export class AgentPane {
   event(method: string, params: Record<string, unknown>): void {
     if (!this.opened) return;
     if (typeof params.sessionId === "string" && params.sessionId !== this.opened.session.id) return;
+    if (method === "turn/stop_result") {
+      // This is a diagnostic notice, never a live state replacement. A stale
+      // result must not mark a newer turn or summary stopped.
+      const state = this.opened.state;
+      if ((state.activeRunId && state.activeRunId !== params.runId)
+        || (state.activeCompactionId && state.activeCompactionId !== params.operationId)) return;
+      if (params.outcome === "unconfirmed" || params.outcome === "failed") {
+        const processIds = Array.isArray(params.pendingProcessIds)
+          ? params.pendingProcessIds.filter(id => typeof id === "string" && /^process-\d+$/.test(id)).join(", ")
+          : "";
+        const message = params.outcome === "unconfirmed"
+          ? t("Stop requested. Local completion is not yet confirmed.", "已请求停止，尚未确认本地执行退出。")
+          : t("Local stop or cleanup could not be confirmed.", "无法确认本地执行或清理已结束。");
+        this.message("status", processIds ? `${message} ${t("Still tracked:", "仍在跟踪：")} ${processIds}` : message);
+      }
+      return;
+    }
     const runScoped = ["turn/model_attempt", "turn/text_delta", "tool/call", "tool/result", "turn/completed", "turn/failed", "turn/aborted"].includes(method);
     if (runScoped && typeof params.runId === "string" && params.runId !== this.opened.state.activeRunId) return;
     if (method === "session/compaction" || method === "session/operation_error") {
@@ -489,14 +510,15 @@ export class AgentPane {
     if (method === "turn/model_attempt") {
       if (params.purpose === "summary") return;
       if (params.phase === "failed") {
-        this.flushStream();
         if (this.stream) {
-          this.stream.classList.add("failed-attempt");
-          this.stream.setAttribute("aria-label", t("Incomplete attempt, excluded from the final answer", "未完成尝试，不作为最终回答"));
-          const label = document.createElement("small"); label.textContent = t("Incomplete attempt · Retries appear separately", "本次尝试未完成 · 以下重试会单独显示");
-          this.stream.prepend(label);
+          this.pendingStreamRender.delete(this.stream);
+          this.stream.closest("article")?.remove();
         }
+        if (this.streamTimer) clearTimeout(this.streamTimer);
+        this.streamTimer = undefined;
         this.stream = undefined; this.streamText = "";
+        if (params.failedAttempt) this.renderFailedAttempt(params.failedAttempt as FailedAttemptPreview);
+        if (this.followTail && !this.copyMode) this.toBottom();
       } else if (params.phase === "started") { this.flushStream(); this.stream = undefined; this.streamText = ""; }
       return;
     }
@@ -519,6 +541,7 @@ export class AgentPane {
     }
     if (method === "session/persistence_error") {
       this.opened.state = structuredClone(params.state) as OpenSession["state"];
+      this.renderFailedAttempt();
       this.flushStream(); this.stream = undefined; this.streamText = "";
       delete this.opened.activity;
       this.message("status", String(params.message));
@@ -540,6 +563,7 @@ export class AgentPane {
       // The committed run may already be in an attachment snapshot before its
       // start notification is delivered. Do not add the user row or clear text twice.
       if (params.runId && this.opened.state.activeRunId === params.runId) return;
+      this.renderFailedAttempt();
       this.flushStream();
       this.opened.state.activeRunId = typeof params.runId === "string" ? params.runId : null;
       this.opened.state.phase = "sampling";
@@ -582,6 +606,7 @@ export class AgentPane {
       if (typeof params.messageId === "string") this.userMessage(`input-${params.messageId}`, String(params.message ?? ""), params.images as UserImage[] | undefined, params.presentation as UserInputPresentation | undefined);
       else this.message("user", String(params.message ?? ""));
     } else if (["turn/completed", "turn/failed", "turn/aborted"].includes(method)) {
+      this.renderFailedAttempt();
       this.flushStream();
       this.opened.state.activeRunId = null;
       this.opened.state.phase = method === "turn/failed" ? "failed" : method === "turn/aborted" ? "aborted" : "completed";
@@ -738,6 +763,7 @@ export class AgentPane {
 
   disconnect(message: string): void {
     this.disconnected = true;
+    this.renderFailedAttempt();
     this.flushStream(); this.stream = undefined; this.streamText = "";
     if (this.opened) {
       if (this.opened.state.activeRunId) this.message("status", `Runtime Host disconnected: ${message}`);
@@ -777,6 +803,27 @@ export class AgentPane {
     const { label, detail } = activityLabel(this.opened?.activity, this.waiting, this.submitting, Date.now(), this.submissionStartedAt);
     if (this.activityText.textContent !== label) this.activityText.textContent = label;
     this.activityTime.textContent = detail;
+  }
+
+  private renderFailedAttempt(preview?: FailedAttemptPreview): void {
+    this.failedAttemptView?.remove();
+    this.failedAttemptView = undefined;
+    if (!preview?.text || preview.runId !== this.opened?.state.activeRunId) return;
+    const view = document.createElement("aside");
+    view.className = "failed-attempt";
+    view.setAttribute("aria-label", t("Incomplete response, not the final answer", "未完成的回复，不作为最终回答"));
+    const label = document.createElement("small");
+    label.textContent = t("Incomplete response · Temporary preview", "未完成的回复 · 临时预览");
+    const text = document.createElement("div");
+    text.textContent = preview.text;
+    view.append(label, text);
+    if (preview.truncated) {
+      const caption = document.createElement("small");
+      caption.textContent = t("Preview truncated.", "预览已截断。");
+      view.append(caption);
+    }
+    this.messages.append(view);
+    this.failedAttemptView = view;
   }
 
   revealContextSource(messageId?: string, text?: string): boolean {

@@ -12,6 +12,7 @@ import { boundedToolchainPath, discoverToolchainReads, workloadEnvironment } fro
 import type { EgressLease } from "../network/egress-proxy.js";
 import type { OutputCapture, OutputReference } from "../storage/tool-output.js";
 import { recordTemporaryOwner, forgetTemporaryOwner } from "../storage/temporary-owner.js";
+import { observeStop } from "../runtime/stop-observation.js";
 
 export type SandboxNetwork = "deny" | "outbound" | "server";
 export interface SandboxRequest { cwd: string; command: string; timeoutMs: number; writable: boolean; input?: string; background?: boolean; onBackgroundRetained?: () => void; signal?: AbortSignal; outputLimit?: number; outputCapture?: OutputCapture; credentialProxy?: ProxyLease; networkProxy?: EgressLease; deniedReads?: string[]; deniedWrites?: string[]; network?: SandboxNetwork; environment?: "inherit" | "minimal" }
@@ -21,6 +22,9 @@ export interface SandboxExecutor {
   readonly bundledRipgrepDirectory?: string;
   execute(request: SandboxRequest): Promise<SandboxResult>;
   processes(): SandboxProcess[];
+  /** Only registered foreground work; this is not proof that all descendants are known. */
+  observeForegroundProcesses?(): () => string[];
+  revokeProcessLeases?(): Promise<void>;
   readProcess?(id: string): Promise<SandboxProcess | undefined>;
   stop(id?: string): Promise<void>;
   stopBackground?(): Promise<number>;
@@ -31,7 +35,11 @@ interface ActiveProcess {
   done: Promise<boolean>;
   capture?: OutputCapture;
   retained: boolean;
+  networkProxy?: EgressLease;
+  requestStop?: () => void;
   stopping?: Promise<void>;
+  completionConfirmed?: boolean;
+  leaseClose?: Promise<void>;
 }
 const MAX_OUTPUT = 64 * 1024;
 const runtimeRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -147,27 +155,55 @@ export class MxcExecutor implements SandboxExecutor {
         lastTick = now;
         if (elapsed >= request.timeoutMs) { executionTimedOut = true; try { processHandle.kill(); } catch { /* Already exited. */ } }
       }, 100) : undefined;
-      const abort = () => processHandle.kill();
+      let terminationRequested = false, exitAcknowledged = false;
+      const requestStop = () => {
+        if (terminationRequested || exitAcknowledged) return;
+        processHandle.kill();
+        terminationRequested = true;
+      };
+      const abort = () => {
+        try { requestStop(); }
+        catch { append("\nCould not request sandbox process termination."); }
+      };
       networkSignal?.addEventListener("abort", abort, { once: true });
       request.signal?.addEventListener("abort", abort, { once: true });
       if (request.signal?.aborted) abort();
       const done = processHandle.wait().then((result) => {
+        exitAcknowledged = true;
         view.exitCode = result.exitCode;
         if (result.timedOut || executionTimedOut) append("\nSandbox command timed out (approval wait excluded).");
         return true;
       }).catch((error: unknown) => { view.exitCode = -1; append(`\nSandbox execution failed: ${String(error)}`); return false; }).finally(async () => {
-        if (request.outputCapture) Object.assign(view, await request.outputCapture.snapshot(true));
-        view.running = false;
         if (deadline) clearInterval(deadline);
         request.signal?.removeEventListener("abort", abort);
         networkSignal?.removeEventListener("abort", abort);
-        processHandle.dispose();
-        if (request.background) await request.networkProxy?.close();
-        await rm(scratch, { recursive: true, force: true });
-        await forgetTemporaryOwner(this.protectedHome, scratch);
+        // Output or filesystem cleanup failure must not keep a process-owned
+        // proxy alive. Always attempt the independent cleanup operations.
+        const results = await Promise.allSettled([
+          Promise.resolve().then(() => processHandle.dispose()),
+          Promise.resolve().then(() => request.background ? request.networkProxy?.close() : undefined),
+          Promise.resolve().then(async () => {
+            if (request.outputCapture) Object.assign(view, await request.outputCapture.snapshot(true));
+          }),
+          rm(scratch, { recursive: true, force: true }).then(() => forgetTemporaryOwner(this.protectedHome, scratch)),
+        ]);
+        // Publish the final view only once the stored output is available (or
+        // known to have failed), even while observing process exit separately.
+        view.running = false;
+        if (results.some(result => result.status === "rejected")) throw new Error("Sandbox process cleanup could not be confirmed.");
       });
-      const entry: ActiveProcess = { view, handle: processHandle, done, retained: false, ...(request.outputCapture ? { capture: request.outputCapture } : {}) };
+      // Retained work may complete without any reader. Keep the promise
+      // inspectable for stop requests without an unhandled rejection.
+      if (request.background) void done.catch(() => undefined);
+      const entry: ActiveProcess = { view, handle: processHandle, done, retained: false,
+        requestStop: () => {
+          networkSignal?.removeEventListener("abort", abort);
+          requestStop();
+        },
+        ...(request.networkProxy ? { networkProxy: request.networkProxy } : {}),
+        ...(request.outputCapture ? { capture: request.outputCapture } : {}) };
       this.active.set(view.id, entry);
+      void done.then(confirmed => { entry.completionConfirmed = confirmed; }, () => { entry.completionConfirmed = false; });
       keep = true;
       if (request.background) {
         // A turn cancellation must not later kill a deliberately retained job.
@@ -198,6 +234,10 @@ export class MxcExecutor implements SandboxExecutor {
     return { ...item.view, output: item.capture ? item.capture.preview() : item.view.output };
   }
   processes(): SandboxProcess[] { return [...this.active.values()].map(item => this.processView(item)); }
+  observeForegroundProcesses(): () => string[] {
+    const current = [...this.active.values()].filter(item => !item.retained);
+    return () => current.filter(item => !item.retained && item.completionConfirmed !== true).map(item => item.view.id);
+  }
   async readProcess(id: string): Promise<SandboxProcess | undefined> {
     const item = this.active.get(id);
     if (!item) return undefined;
@@ -205,30 +245,70 @@ export class MxcExecutor implements SandboxExecutor {
     // snapshot() already produces safe text plus its output-file instructions.
     return { ...item.view };
   }
+  async revokeProcessLeases(): Promise<void> {
+    // Close registered routes on lifetime revocation even if a different
+    // operation delays process/journal cleanup. A later stop retries failures.
+    await Promise.allSettled([...this.active.values()].map(entry => this.closeProcessLease(entry)));
+  }
+
+  private closeProcessLease(entry: ActiveProcess): Promise<void> {
+    return entry.leaseClose ??= Promise.resolve().then(() => entry.networkProxy?.close()).catch((error: unknown) => {
+      delete entry.leaseClose;
+      throw error;
+    });
+  }
+
   async stop(id?: string): Promise<void> {
     const entries = id ? [this.active.get(id)].filter((value) => value !== undefined) : [...this.active.values()];
     if (id && !entries.length) throw new Error("The background process does not exist or belongs to a different session.");
-    for (const entry of entries) if (entry.view.running) entry.handle.kill();
-    await Promise.all(entries.map((entry) => entry.done));
-    if (id) this.active.delete(id); else this.active.clear();
+    const stopped = await this.stopRegistered(entries);
+    if (stopped !== entries.length) throw new Error(`Stopped ${stopped} sandbox processes. Could not confirm that ${entries.length - stopped} other processes stopped.`);
   }
 
-  /** Snapshot only currently running, retained jobs; foreground work and future launches are untouched. */
-  async stopBackground(): Promise<number> {
-    const entries = [...this.active.values()].filter((entry) => entry.retained && (entry.view.running || entry.stopping));
+  /** Snapshot retained jobs not known to have settled; leave foreground work and future launches untouched. */
+  async stopBackground(observationTimeoutMs?: number): Promise<number> {
+    const entries = [...this.active.values()].filter((entry) => entry.retained
+      && (entry.view.running || entry.stopping || entry.completionConfirmed === false));
+    const remaining = new Set(entries.map(entry => entry.view.id));
+    const failed = new Set<string>();
+    let stopped = 0;
+    const settlement = this.stopRegistered(entries, (entry, confirmed) => {
+      remaining.delete(entry.view.id);
+      if (confirmed) stopped++;
+      else failed.add(entry.view.id);
+    });
+    await observeStop(settlement, () => [...remaining], observationTimeoutMs);
+    if (stopped !== entries.length) {
+      const notConfirmed = [...failed, ...remaining].join(", ");
+      const pending = remaining.size ? " Stop is still being tracked." : "";
+      throw new Error(`Stopped ${stopped} background processes. Could not confirm that ${entries.length - stopped} other processes stopped: ${notConfirmed}.${pending}`);
+    }
+    return stopped;
+  }
+
+  private async stopRegistered(entries: ActiveProcess[], onResult?: (entry: ActiveProcess, confirmed: boolean) => void): Promise<number> {
     const results = await Promise.allSettled(entries.map((entry) => {
       if (!entry.stopping) {
         entry.stopping = Promise.resolve().then(async () => {
-          if (entry.view.running) entry.handle.kill();
-          if (!await entry.done) throw new Error("Background process exit was not confirmed.");
-          this.active.delete(entry.view.id);
+          // Revoke the entry's network lease at the stop boundary, not only
+          // after a possibly uncooperative child reports its exit.
+          const revoke = this.closeProcessLease(entry);
+          try {
+            if (entry.view.running) {
+              if (entry.requestStop) entry.requestStop();
+              else entry.handle.kill();
+            }
+          } finally { await revoke; }
+          if (!await entry.done) throw new Error("Sandbox process exit was not confirmed.");
+          if (this.active.get(entry.view.id) === entry) this.active.delete(entry.view.id);
         }).finally(() => { delete entry.stopping; });
       }
-      return entry.stopping;
+      return entry.stopping.then(() => { onResult?.(entry, true); }, (error: unknown) => {
+        onResult?.(entry, false);
+        throw error;
+      });
     }));
-    const stopped = results.filter((result) => result.status === "fulfilled").length;
-    if (stopped !== entries.length) throw new Error(`Stopped ${stopped} background processes. Could not confirm that ${entries.length - stopped} other processes stopped.`);
-    return stopped;
+    return results.filter((result) => result.status === "fulfilled").length;
   }
 
   private async configuration(request: SandboxRequest, workspace: string, scratch: string): Promise<ContainerRequest> {
