@@ -1,9 +1,9 @@
 import { displayModelEffort, displayModelProvider, language, sessionDisplayTitle, t } from "../i18n.js";
 import type { PaneState } from "../layout-state.js";
-import type { FailedAttemptPreview, OpenSession, TranscriptItem } from "../../workbench/session.js";
+import type { FailedAttemptPreview, OpenSession, TranscriptItem, WorkbenchApproval } from "../../workbench/session.js";
 import { continueTaskMessage, failureSummary, recoveryInput } from "./failure.js";
 import { approvalCard } from "./approval-card.js";
-import type { ApprovalChoice, ApprovalRequest, PermissionPreset, SessionPermissionPreset, SessionPermissions } from "../../security/approval.js";
+import type { ApprovalChoice, PermissionPreset, SessionPermissionPreset, SessionPermissions } from "../../security/approval.js";
 import type { TimedAgentActivity } from "../../core/types.js";
 import { renderMarkdown, type MarkdownActions } from "./markdown.js";
 import { ReplyImages } from "./reply-images.js";
@@ -35,11 +35,12 @@ export interface PaneActions {
   retrySync?(): void;
   activate(): void;
   save(draft: string, scrollTop: number, contextClipIds?: string[], contextOriginalImageIds?: string[], draftRevision?: string): void;
-  submit(text: string, contextClipIds?: string[], contextOriginalImageIds?: string[]): Promise<void>;
+  submit(text: string, contextClipIds?: string[], contextOriginalImageIds?: string[], queue?: boolean): Promise<void>;
   acceptedDraft?(sessionId: string, draft: DraftSnapshot): Promise<void>;
   stop(): Promise<void>;
   cancelCompaction?(operationId: string): Promise<void>;
   resumeQueue?(): Promise<void>;
+  removeQueuedInput?(inputId: string): Promise<void>;
   command(command: string, params?: Record<string, unknown>): void;
   copy(text: string): void;
   checkConnection(): void;
@@ -47,7 +48,7 @@ export interface PaneActions {
   openModelConnection?(pane: AgentPane): void;
   hasChatGptPlan?(): boolean;
   manageChatGptUsage?(): void;
-  approve?(approvalId: string, choice: ApprovalChoice): Promise<void>;
+  approve?(approvalId: string, choice: ApprovalChoice | { optionId: string }): Promise<void>;
   setPermissionPreset?(preset: PermissionPreset): Promise<void>;
   revokePermissions?(commandId?: string): Promise<void>;
   openWorkspaceNetworkSettings?(sessionId: string): Promise<void>;
@@ -77,6 +78,7 @@ export class AgentPane {
   readonly title = document.createElement("span");
   private readonly status = document.createElement("span");
   private readonly send = document.createElement("button");
+  private readonly queue = document.createElement("button");
   private readonly modelConnection = document.createElement("button");
   private readonly modelProvider = document.createElement("span");
   private readonly modelId = document.createElement("span");
@@ -267,7 +269,11 @@ export class AgentPane {
     this.stop.type = "button";
     this.stop.textContent = "■";
     this.stop.title = t("Stop run", "停止执行");
-    bottom.append(hint, this.modelConnection, this.stop, this.send);
+    this.queue.type = "submit";
+    this.queue.className = "secondary-button hidden";
+    this.queue.textContent = t("Queue", "排队");
+    this.queue.title = t("Send as a separate turn after the current turn", "在当前轮结束后另起一轮发送");
+    bottom.append(hint, this.modelConnection, this.stop, this.queue, this.send);
     form.append(this.prompt, this.chatGptPlanUsage, bottom);
     this.contextComposer = new ContextComposer(state, form, this.prompt, () => { this.markDraftChanged(); this.persist(); this.update(); }, () => ({ ...(this.opened ? { sessionId: this.opened.session.id } : {}), workspace: this.state.cwd }), this.element);
     this.composerCommands = new ComposerCommands(form, this.prompt, state.id, () => this.state.cwd);
@@ -293,7 +299,7 @@ export class AgentPane {
       if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
         event.preventDefault();
         if(event.repeat)return;
-        form.requestSubmit();
+        form.requestSubmit(this.send);
       }
     });
     form.addEventListener("submit", (event) => {
@@ -310,7 +316,7 @@ export class AgentPane {
       this.send.disabled = true;
       AgentPane.admissions.set(sessionId, Date.now());
       AgentPane.refreshAdmissions();
-      const admission = actions.submit(text, contextClipIds, contextOriginalImageIds).then(() => {
+      const admission = actions.submit(text, contextClipIds, contextOriginalImageIds, event.submitter === this.queue).then(() => {
         if (actions.acceptedDraft) return actions.acceptedDraft(sessionId, snapshot);
         this.clearAcceptedDraft(sessionId, snapshot);
       })
@@ -388,7 +394,7 @@ export class AgentPane {
     this.update();
   }
 
-  setApprovals(requests: ApprovalRequest[]): void {
+  setApprovals(requests: WorkbenchApproval[]): void {
     if (this.opened?.state.persistenceError) requests = [];
     const key = JSON.stringify([this.opened?.session.id, requests.map((request) => request.approvalId)]);
     this.waiting = requests.length > 0;
@@ -619,7 +625,10 @@ export class AgentPane {
   updateModelConnection(running = isSessionBusy(this.opened?.state, this.opened?.activity)): void {
     const config = this.opened?.config;
     const busy = this.submitting || running;
-    this.modelConnection.disabled = !config || !this.synchronized || busy || AgentPane.languageChangePending || !this.actions.openModelConnection;
+    const external = this.opened?.external;
+    this.modelId.classList.toggle("hidden", Boolean(external));
+    this.modelEffort.classList.toggle("hidden", Boolean(external));
+    this.modelConnection.disabled = Boolean(external) || !config || !this.synchronized || busy || AgentPane.languageChangePending || !this.actions.openModelConnection;
     this.modelConnection.classList.toggle("loading", !config);
     const usingChatGptPlan = config && (config.provider ?? "chatgpt") === "chatgpt" && this.actions.hasChatGptPlan?.();
     this.chatGptPlanUsage.classList.toggle("hidden", !usingChatGptPlan);
@@ -628,6 +637,12 @@ export class AgentPane {
       this.modelId.textContent = loading;
       this.modelConnection.title = loading;
       this.modelConnection.setAttribute("aria-label", loading);
+      return;
+    }
+    if (external) {
+      this.modelProvider.textContent = config.model;
+      this.modelConnection.title = t("Model and settings are managed by this agent.", "模型和设置由此 Agent 管理。");
+      this.modelConnection.setAttribute("aria-label", config.model);
       return;
     }
     const providerId = config.provider ?? "chatgpt";
@@ -646,10 +661,11 @@ export class AgentPane {
     this.title.title = this.state.cwd;
     const running = isSessionBusy(this.opened?.state, this.opened?.activity);
     this.updateModelConnection(running);
-    const stopping = this.opened?.activity?.phase === "stopping";
+    const stopping = this.opened?.activity?.phase === "stopping" || this.opened?.external?.stopping === true;
     const pending = this.opened?.state.compactions?.filter((item) => item.status === "queued" || item.status === "running") ?? [];
     const paused = this.opened?.state.queuePaused;
-    const maintenanceKey = JSON.stringify([pending, paused, running, stopping]);
+    const queued = this.opened?.external?.pending ?? [];
+    const maintenanceKey = JSON.stringify([pending, paused, running, stopping, queued]);
     if (maintenanceKey !== this.maintenanceKey) {
       this.maintenanceKey = maintenanceKey; this.maintenance.replaceChildren();
       for (const item of pending) {
@@ -660,12 +676,22 @@ export class AgentPane {
         cancel.addEventListener("click", () => void this.actions.cancelCompaction?.(item.id));
         row.append(label, cancel); this.maintenance.append(row);
       }
+      for (const input of queued) {
+        const row = document.createElement("div"), label = document.createElement("span"), remove = document.createElement("button");
+        const preview = input.text.replace(/\s+/g, " ").trim().slice(0, 80);
+        label.textContent = preview ? t(`Queued · ${preview}`, `已排队 · ${preview}`) : t("Queued attachment", "附件已排队");
+        remove.type = "button"; remove.textContent = t("Remove", "移除");
+        remove.setAttribute("aria-label", t("Remove queued message", "移除排队消息"));
+        remove.addEventListener("click", () => void this.actions.removeQueuedInput?.(input.id));
+        row.append(label, remove); this.maintenance.append(row);
+      }
       if (paused) {
         const resume = document.createElement("button"); resume.type = "button"; resume.textContent = t("Queue paused · Resume", "队列已暂停 · 确认继续"); resume.disabled = running;
         resume.addEventListener("click", () => void this.actions.resumeQueue?.()); this.maintenance.append(resume);
       }
     }
-    this.maintenance.classList.toggle("hidden", !pending.length && !paused);
+    this.maintenance.classList.toggle("hidden", !pending.length && !paused && !queued.length);
+    this.permissionMenu.classList.toggle("hidden", Boolean(this.opened?.external));
     this.status.textContent = this.disconnected ? t("Runtime disconnected", "服务已断开") : this.syncStatus === "syncing" ? t("Syncing", "正在同步") : this.syncStatus === "failed" ? t("Sync failed", "同步失败") : this.copyMode ? "COPY" : stopping ? t("◷ Stopping", "◷ 正在停止") : this.waiting ? t("◷ Awaiting approval", "◷ 待授权") : running ? t("● Running", "● 进行中") : this.opened?.state.phase === "failed" ? t("Incomplete", "未完成") : this.opened?.state.phase === "aborted" ? t("Stopped", "已停止") : "";
     const writeGranted = this.opened?.permissions?.workspaceWrite === true;
     const commands = this.opened?.permissions?.commands ?? [];
@@ -737,7 +763,9 @@ export class AgentPane {
     this.renderActivity();
     if ((running || this.submitting || this.waiting) && !this.activityTimer) this.activityTimer = setInterval(() => this.renderActivity(), 1000);
     if (!running && !this.submitting && !this.waiting && this.activityTimer) { clearInterval(this.activityTimer); this.activityTimer = undefined; }
+    this.queue.classList.toggle("hidden", !this.opened?.external || !isSessionBusy(this.opened.state, this.opened.activity));
     this.send.disabled = AgentPane.languageChangePending || !this.synchronized || Boolean(this.opened?.state.persistenceError) || this.submitting || !this.opened || (!this.prompt.value.trim() && !this.contextComposer.ids.length);
+    this.queue.disabled = this.send.disabled;
     for (const actions of this.approvalArea.querySelectorAll<HTMLFieldSetElement>(".approval-actions")) actions.disabled = !this.synchronized;
     this.prompt.placeholder = this.opened?.state.persistenceError ? t("Sending is paused because the session log could not be saved. Your draft is kept. Resolve the storage issue, then restart the runtime.", "日志保存异常，暂停发送；草稿保留。请处理存储问题后重启运行服务。") : this.disconnected ? t("The runtime is disconnected. Restart Sancho. Your draft is kept.", "运行服务已断开，请重启 Sancho；草稿会保留。")
       : stopping || paused ? t("New messages will queue until you resume…", "新消息将排队保留，确认继续后处理…")

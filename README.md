@@ -57,6 +57,7 @@ Sessions and drafts are stored locally. The selected provider receives the conte
 
 - [Installation and development](docs/sancho-installation.md)
 - [Desktop workbench guide](docs/desktop-workbench-guide.md)
+- [Use external agents](docs/workbench-external-agents.md)
 - [Desktop and runtime architecture](docs/sancho-desktop-runtime.md)
 - [Contributing](CONTRIBUTING.md)
 - [Security reports](SECURITY.md)

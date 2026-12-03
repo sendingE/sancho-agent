@@ -77,6 +77,7 @@ jobs:
           node scripts/run-desktop-ui-test.mjs scripts/keyboard-ui-test.mjs
           node scripts/run-desktop-ui-test.mjs scripts/desktop-language-ui-test.mjs
           node scripts/run-desktop-ui-test.mjs scripts/workbench-components-ui-test.mjs
+          node scripts/run-desktop-ui-test.mjs scripts/workbench-external-agent-ui-test.mjs
           node scripts/run-desktop-ui-test.mjs scripts/composer-commands-ui-test.mjs
           node scripts/run-desktop-ui-test.mjs scripts/clipboard-runtime-ui-test.mjs
           node scripts/run-desktop-ui-test.mjs scripts/session-sync-ui-test.mjs

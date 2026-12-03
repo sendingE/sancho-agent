@@ -1,11 +1,13 @@
 import { t } from "../i18n.js";
-import type { ApprovalChoice, ApprovalRequest } from "../../security/approval.js";
+import type { ApprovalChoice } from "../../security/approval.js";
+import type { WorkbenchApproval } from "../../workbench/session.js";
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text = ""): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag); node.className = className; node.textContent = text; return node;
 }
 
-export function approvalCard(request: ApprovalRequest, respond: (choice: ApprovalChoice) => Promise<void>, copy: (text: string) => void): HTMLElement {
+export function approvalCard(request: WorkbenchApproval, respond: (choice: ApprovalChoice | { optionId: string }) => Promise<void>, copy: (text: string) => void): HTMLElement {
+  if (request.externalOptions) return externalApprovalCard(request, respond);
   const view = request.presentation;
   const title = view.english ? t(view.english.title, view.title) : view.title;
   const warning = view.english?.warning && view.warning ? t(view.english.warning, view.warning) : view.warning;
@@ -116,5 +118,36 @@ export function approvalCard(request: ApprovalRequest, respond: (choice: Approva
     actions.append(button);
   }
   card.append(details, error, actions);
+  return card;
+}
+
+function externalApprovalCard(request: WorkbenchApproval, respond: (choice: { optionId: string }) => Promise<void>): HTMLElement {
+  const view = request.presentation;
+  const card = element("section", "approval-card");
+  card.dataset.approvalId = request.approvalId;
+  card.setAttribute("aria-label", view.title);
+  card.append(element("h3", "", view.title), element("p", "approval-project", view.workspace));
+  if (view.command) card.append(element("pre", "approval-command", view.command));
+  const actions = element("fieldset", "approval-actions");
+  const error = element("p", "approval-error hidden");
+  error.setAttribute("role", "alert");
+  for (const option of request.externalOptions ?? []) {
+    const control = element("button", option.kind === "allow_once" ? "primary-button" : "secondary-button", option.label);
+    control.type = "button";
+    control.addEventListener("click", async () => {
+      if (actions.disabled) return;
+      actions.disabled = true;
+      error.classList.add("hidden");
+      try { await respond({ optionId: option.id }); }
+      catch (cause) {
+        const detail = cause instanceof Error ? cause.message : String(cause);
+        error.textContent = t(`Approval failed: ${detail}`, `授权未完成：${detail}`);
+        error.classList.remove("hidden");
+        actions.disabled = false;
+      }
+    });
+    actions.append(control);
+  }
+  card.append(error, actions);
   return card;
 }

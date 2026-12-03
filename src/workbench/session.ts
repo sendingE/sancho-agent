@@ -2,10 +2,12 @@ import type { TimedAgentActivity } from "../core/types.js";
 import type { JournalFailureInfo } from "../runtime/journal-error.js";
 import type { AgentRunPhase, CompactionRequest, UserImage, UserInputPresentation } from "../runtime/types.js";
 import type { ApprovalRequest, SessionPermissions } from "../security/approval.js";
+import type { ExternalAgentCapabilities, ExternalAgentId, ExternalApprovalOption } from "./external-agent.js";
 import type { SessionSyncPoint } from "./session-sync.js";
 
 export interface SessionSummary {
   id: string;
+  backend?: ExternalAgentId;
   title: string;
   titleIsDefault?: true;
   titleUpdatedAt?: string;
@@ -30,6 +32,10 @@ export interface TranscriptItem {
   arguments?: unknown;
 }
 
+export interface WorkbenchApproval extends ApprovalRequest {
+  externalOptions?: readonly ExternalApprovalOption[];
+}
+
 export interface FailedAttemptPreview {
   readonly runId: string;
   readonly attemptId: string;
@@ -46,6 +52,11 @@ export interface OpenSession {
   failedAttempt?: FailedAttemptPreview;
   config: { provider?: string; model: string; reasoningEffort: string | null; longContext?: boolean };
   permissions?: SessionPermissions;
-  pendingApprovals?: ApprovalRequest[];
+  pendingApprovals?: WorkbenchApproval[];
+  external?: {
+    capabilities: ExternalAgentCapabilities;
+    pending: { id: string; text: string }[];
+    stopping: boolean;
+  };
   activity?: TimedAgentActivity;
 }
