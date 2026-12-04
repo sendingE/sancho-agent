@@ -1,0 +1,177 @@
+/* Semantic colors shared by the desktop, dialogs, and Context Tray. */
+:root, [data-theme] {
+  --accent-border: color-mix(in srgb, var(--accent) 53%, var(--surface));
+  --focus-halo: color-mix(in srgb, var(--focus) 24%, transparent);
+  --success-soft: color-mix(in srgb, var(--success) 12%, var(--surface));
+  --success-border: color-mix(in srgb, var(--success) 31%, var(--surface));
+  --warning-soft: color-mix(in srgb, var(--warning) 13%, var(--surface));
+  --warning-border: color-mix(in srgb, var(--warning) 34%, var(--surface));
+  --danger-soft: color-mix(in srgb, var(--danger) 12%, var(--surface));
+  --danger-border: color-mix(in srgb, var(--danger) 30%, var(--surface));
+  --danger-hover: color-mix(in srgb, var(--danger) 83%, var(--text));
+  --info-soft: color-mix(in srgb, var(--info) 12%, var(--surface));
+  --info-border: color-mix(in srgb, var(--info) 29%, var(--surface));
+  --scroll-thumb: color-mix(in srgb, var(--text-muted) 36%, transparent);
+  --scroll-thumb-hover: color-mix(in srgb, var(--text-muted) 62%, transparent);
+}
+
+:root, [data-theme="light"] {
+  color-scheme: light;
+  --app-bg: #f6f5f3;
+  --sidebar-bg: #eeece8;
+  --surface: #fcfbf9;
+  --surface-raised: #ffffff;
+  --surface-muted: #f1efeb;
+  --surface-hover: #e9e5df;
+  --border: #dfdbd4;
+  --border-strong: #9b8e82;
+  --text: #282522;
+  --text-muted: #655e55;
+  --accent: #a1462d;
+  --accent-hover: #863921;
+  --accent-text: #fffaf6;
+  --accent-ink: #8b3d27;
+  --accent-soft: #f1e1d8;
+  --focus: #a1462d;
+  --success: #386443;
+  --warning: #795218;
+  --danger: #a13b36;
+  --danger-text: #fffaf6;
+  --info: #365e83;
+  --floating-bg: #38332e;
+  --floating-text: #fffaf6;
+  --shadow-soft: rgb(31 25 20 / 8%);
+  --shadow: rgb(31 25 20 / 17%);
+  --shadow-strong: rgb(31 25 20 / 25%);
+  --scrim: rgb(25 22 18 / 34%);
+}
+
+:is([data-theme="dark"], [data-theme="nord"], [data-theme="tokyo-night"], [data-theme="mocha"], [data-theme="gruvbox"]) {
+  color-scheme: dark;
+  --floating-bg: var(--surface-raised);
+  --floating-text: var(--text);
+  --danger-text: var(--accent-text);
+  --shadow-soft: rgb(0 0 0 / 20%);
+  --shadow: rgb(0 0 0 / 33%);
+  --shadow-strong: rgb(0 0 0 / 50%);
+  --scrim: rgb(0 0 0 / 53%);
+}
+
+[data-theme="dark"] {
+  --app-bg: #1a191a;
+  --sidebar-bg: #171617;
+  --surface: #211f20;
+  --surface-raised: #2c292a;
+  --surface-muted: #282526;
+  --surface-hover: #343032;
+  --border: #3e393b;
+  --border-strong: #81777a;
+  --text: #eee9e3;
+  --text-muted: #c0b7af;
+  --accent: #e8a58d;
+  --accent-hover: #f4b69d;
+  --accent-text: #241915;
+  --accent-ink: #f2b098;
+  --accent-soft: #402d27;
+  --focus: #eca78d;
+  --success: #acd5ab;
+  --warning: #e9c182;
+  --danger: #f0a19e;
+  --info: #a6c6ef;
+}
+
+/* Nord by Arctic Ice Studio: https://www.nordtheme.com/docs/colors-and-palettes/ */
+[data-theme="nord"] {
+  --app-bg: #2e3440;
+  --sidebar-bg: #282e39;
+  --surface: #2e3440;
+  --surface-raised: #3b4252;
+  --surface-muted: #353c4a;
+  --surface-hover: #434c5e;
+  --border: #495367;
+  --border-strong: #8491a9;
+  --text: #eceff4;
+  --text-muted: #c9d3e3;
+  --accent: #88c0d0;
+  --accent-hover: #a0d2de;
+  --accent-text: #232b38;
+  --accent-ink: #a4d6e1;
+  --accent-soft: #354955;
+  --focus: #88c0d0;
+  --success: #aad099;
+  --warning: #ebcb8b;
+  --danger: #f0a5af;
+  --info: #9dbfe6;
+}
+
+/* Tokyo Night: https://github.com/tokyo-night/tokyo-night-vscode-theme */
+[data-theme="tokyo-night"] {
+  --app-bg: #171821;
+  --sidebar-bg: #16161e;
+  --surface: #1a1b26;
+  --surface-raised: #24283b;
+  --surface-muted: #1f2335;
+  --surface-hover: #292f45;
+  --border: #343a53;
+  --border-strong: #69789d;
+  --text: #c0caf5;
+  --text-muted: #a9b1d6;
+  --accent: #7aa2f7;
+  --accent-hover: #9ab8ff;
+  --accent-text: #181a25;
+  --accent-ink: #a4bfff;
+  --accent-soft: #29395a;
+  --focus: #8aabff;
+  --success: #9ece6a;
+  --warning: #e0af68;
+  --danger: #ff9daa;
+  --info: #7dcfff;
+}
+
+/* Catppuccin Mocha: https://github.com/catppuccin/palette/blob/main/palette.json */
+[data-theme="mocha"] {
+  --app-bg: #181825;
+  --sidebar-bg: #11111b;
+  --surface: #1e1e2e;
+  --surface-raised: #313244;
+  --surface-muted: #27273a;
+  --surface-hover: #3b3d52;
+  --border: #45475a;
+  --border-strong: #7d839a;
+  --text: #cdd6f4;
+  --text-muted: #a6adc8;
+  --accent: #b4befe;
+  --accent-hover: #c7cfff;
+  --accent-text: #1e1e2e;
+  --accent-ink: #cbd2ff;
+  --accent-soft: #383758;
+  --focus: #b4befe;
+  --success: #a6e3a1;
+  --warning: #f9e2af;
+  --danger: #f38ba8;
+  --info: #89b4fa;
+}
+
+/* Gruvbox dark: https://github.com/morhetz/gruvbox/blob/master/colors/gruvbox.vim */
+[data-theme="gruvbox"] {
+  --app-bg: #211f1e;
+  --sidebar-bg: #1d2021;
+  --surface: #282828;
+  --surface-raised: #3c3836;
+  --surface-muted: #32302f;
+  --surface-hover: #463d37;
+  --border: #504945;
+  --border-strong: #948275;
+  --text: #ebdbb2;
+  --text-muted: #bdae93;
+  --accent: #fe9b52;
+  --accent-hover: #ffb06c;
+  --accent-text: #28211d;
+  --accent-ink: #ffb477;
+  --accent-soft: #4e3528;
+  --focus: #fe9b52;
+  --success: #c4c75b;
+  --warning: #fabd2f;
+  --danger: #ff9c8e;
+  --info: #a7c3b8;
+}

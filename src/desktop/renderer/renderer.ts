@@ -1,4 +1,5 @@
 import { installDialogFocus } from "./dialog-frame.js";
+import { watchAppearance } from "./appearance.js";
 import { canSetModelEffort, displayModelEffort, displayModelProvider, language, localizeDocument, sessionDisplayPhase, sessionDisplayTitle, t as translate } from "../i18n.js";
 import { standardPriceInputLimit } from "../../providers/bundled-model-limits.js";
 import type { DesktopLayoutState, LayoutNode, NativeWindowState, WorkspaceWindowState, PaneState } from "../layout-state.js";
@@ -551,22 +552,22 @@ function upsert(session: SessionSummary): void {
   renderSessions();
 }
 function renderSessions(): void {
-  $("session-list").replaceChildren(...sessions.map((session) => {
+  const list = $("session-list");
+  const focused = document.activeElement;
+  const focusedId = focused instanceof HTMLButtonElement && list.contains(focused) ? focused.dataset.sessionId : undefined;
+  let nextFocus: HTMLButtonElement | undefined;
+  const currentSessionId = activePane()?.opened?.session.id;
+  list.replaceChildren(...sessions.map((session) => {
     const displayTitle = sessionDisplayTitle(session);
     const button = document.createElement("button");
-    button.className = `session-button${activePane()?.opened?.session.id === session.id ? " active" : ""}`;
+    button.dataset.sessionId = session.id;
+    if (session.id === focusedId) nextFocus = button;
+    button.className = `session-button${currentSessionId === session.id ? " active" : ""}`;
+    if (currentSessionId === session.id) button.setAttribute("aria-current", "true");
+    button.classList.toggle("session-running", session.active);
     const title = document.createElement("span");
     title.className = "session-title";
     title.textContent = `${session.active ? "● " : ""}${displayTitle}`;
-    if (session.backend) {
-      const agent = availableAgents.find(entry => entry.id === session.backend);
-      if (agent && agent.label !== displayTitle) {
-        const backend = document.createElement("span");
-        backend.className = "session-path";
-        backend.textContent = agent.label;
-        title.append(" · ", backend);
-      }
-    }
     const path = document.createElement("span");
     path.className = "session-path";
     const folder = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -580,6 +581,13 @@ function renderSessions(): void {
     name.className = "session-workspace-name";
     name.textContent = session.cwd.split(/[\\/]/).filter(Boolean).at(-1) || session.cwd;
     path.append(folder, name);
+    const agent = availableAgents.find(entry => entry.id === session.backend);
+    if (agent && agent.label !== displayTitle) {
+      const backend = document.createElement("span");
+      backend.className = "session-backend";
+      backend.textContent = agent.label;
+      path.append(backend);
+    }
     button.title = `${displayTitle}\n${session.cwd}\n${new Date(session.updatedAt).toLocaleString(language)}`;
     button.append(title, path);
     if ([...approvals.values()].some((approval) => approval.sessionId === session.id)) {
@@ -588,6 +596,7 @@ function renderSessions(): void {
     button.addEventListener("click", () => run("open_session", { sessionId: session.id, cwd: session.cwd }));
     return button;
   }));
+  nextFocus?.focus({ preventScroll: true });
 }
 
 let choosingWorkspace = false;
@@ -1671,7 +1680,59 @@ async function refreshProcesses(): Promise<void> {
   }
 }
 
+function installAppearance(): void {
+  const dialog = $<HTMLDialogElement>("appearance-dialog");
+  const options = [...dialog.querySelectorAll<HTMLButtonElement>("[data-appearance-option]")];
+  const error = $("appearance-error");
+  let saving = false;
+  watchAppearance(window.sancho, ({ preference }) => {
+    for (const option of options) option.setAttribute("aria-pressed", String(option.dataset.appearanceOption === preference));
+  });
+  $("appearance-button").addEventListener("click", () => {
+    error.hidden = true;
+    dialog.showModal();
+  });
+  for (const option of options) option.addEventListener("click", () => {
+    if (saving || option.getAttribute("aria-pressed") === "true") return;
+    saving = true;
+    error.hidden = true;
+    dialog.setAttribute("aria-busy", "true");
+    void window.sancho.desktopCommand("appearance_set", { preference: option.dataset.appearanceOption }).catch(() => {
+      error.textContent = translate("Could not save the appearance setting. Try again.", "无法保存外观设置，请重试。");
+      error.hidden = false;
+    }).finally(() => {
+      saving = false;
+      dialog.removeAttribute("aria-busy");
+    });
+  });
+}
+
+function installSessionSidebar(): void {
+  const sidebar = $("session-sidebar");
+  const toggle = $("sidebar-toggle");
+  const storageKey = "sancho-session-sidebar-collapsed";
+  document.documentElement.classList.toggle("mac-desktop", /Mac/.test(navigator.platform));
+  function setCollapsed(collapsed: boolean): void {
+    sidebar.hidden = collapsed;
+    toggle.setAttribute("aria-expanded", String(!collapsed));
+    const label = collapsed ? translate("Show sessions", "显示会话") : translate("Hide sessions", "隐藏会话");
+    toggle.setAttribute("aria-label", label);
+    toggle.title = label;
+    const tabs = $("window-tabs");
+    requestAnimationFrame(() => workspaceTabStrip.syncOnResize(tabs, tabs.querySelector<HTMLElement>(".workspace-tab.selected")));
+  }
+  try { setCollapsed(localStorage.getItem(storageKey) === "true"); }
+  catch { setCollapsed(false); }
+  toggle.addEventListener("click", () => {
+    setCollapsed(!sidebar.hidden);
+    try { localStorage.setItem(storageKey, String(sidebar.hidden)); }
+    catch { /* The sidebar still works if Chromium cannot write local preferences. */ }
+  });
+}
+
 async function start(): Promise<void> {
+  installAppearance();
+  installSessionSidebar();
   availableAgents = await window.sancho.request("workbench/agents").catch(() => []) as typeof availableAgents;
   installDialogFocus();
   setDialogErrorHandler(showError);

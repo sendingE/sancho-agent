@@ -12,7 +12,7 @@ Developers move between writing a change, investigating a failure, and verifying
 
 Say you're improving a search page. A test finds that queries with no matches leave the results area blank.
 
-![Sancho with two search-related sessions side by side, a saved test failure in the Context Tray, and a draft asking for a regression test](docs/images/sancho-workbench.png)
+![Sancho with two search-related sessions side by side and a saved test failure attached to a draft](docs/images/sancho-workbench.png)
 
 ### Work side by side
 
@@ -57,6 +57,7 @@ Sessions and drafts are stored locally. The selected provider receives the conte
 
 - [Installation and development](docs/sancho-installation.md)
 - [Desktop workbench guide](docs/desktop-workbench-guide.md)
+- [Desktop appearance](docs/desktop-appearance.md)
 - [Use external agents](docs/workbench-external-agents.md)
 - [Desktop and runtime architecture](docs/sancho-desktop-runtime.md)
 - [Contributing](CONTRIBUTING.md)

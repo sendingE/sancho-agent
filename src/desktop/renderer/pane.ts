@@ -156,7 +156,10 @@ export class AgentPane {
     this.title.className = "pane-title";
     this.title.textContent = t("Opening session…", "正在打开会话…");
     this.status.className = "pane-phase";
-    header.append(this.title, this.status);
+    const heading = document.createElement("div");
+    heading.className = "pane-heading";
+    heading.append(this.title, this.status);
+    header.append(heading);
     this.permissionMenu.className = "pane-permissions";
     this.permissionMenu.append(this.permissionLabel);
     const permissionContent = document.createElement("div");
@@ -199,22 +202,35 @@ export class AgentPane {
     this.permissionPath.className = "permission-workspace";
     this.commandGrants.className = "trusted-commands";
     permissionContent.append(presetLabel, this.permissionDescription, explanation, this.permissionPath, this.permissionGrants, this.commandGrants, this.revoke, this.permissionError);
-    this.permissionMenu.append(permissionContent); header.append(this.permissionMenu);
-    for (const [label, title, command, params] of [
-      [t("◫ Split", "◫ 分屏"), t("Split left and right · Ctrl-b %", "左右分屏 · Ctrl-b %"), "split_pane", { direction: "columns" }],
-      ["⬒", t("Split top and bottom · Ctrl-b \"", "上下分屏 · Ctrl-b \""), "split_pane", { direction: "rows" }],
-      ["⤢", t("Zoom or restore pane · Ctrl-b z", "放大 / 还原分屏 · Ctrl-b z"), "zoom_pane", {}],
-      ["↗", t("Move to new tab · Ctrl-b !", "移到新标签 · Ctrl-b !"), "break_pane", {}],
-      ["×", t("Close pane and keep its session · Ctrl-b x / Shift+X · Reopen anytime", "关闭分屏，保留会话 · Ctrl-b x / Shift+X；可恢复"), "kill_pane", {}],
+    this.permissionMenu.append(permissionContent);
+    header.append(this.permissionMenu);
+    const controls = document.createElement("div");
+    controls.className = "pane-controls";
+    controls.setAttribute("role", "group");
+    controls.setAttribute("aria-label", t("Pane actions", "分屏操作"));
+    for (const [icon, title, command, params] of [
+      ["M4 6h16v12H4zM12 6v12", t("Split left and right · Ctrl-b %", "左右分屏 · Ctrl-b %"), "split_pane", { direction: "columns" }],
+      ["M4 6h16v12H4zM4 12h16", t("Split top and bottom · Ctrl-b \"", "上下分屏 · Ctrl-b \""), "split_pane", { direction: "rows" }],
+      ["M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5", t("Zoom or restore pane · Ctrl-b z", "放大 / 还原分屏 · Ctrl-b z"), "zoom_pane", {}],
+      ["M8 16 17 7m-6 0h6v6", t("Move to new tab · Ctrl-b !", "移到新标签 · Ctrl-b !"), "break_pane", {}],
+      ["M6 6l12 12M18 6 6 18", t("Close pane and keep its session · Ctrl-b x / Shift+X · Reopen anytime", "关闭分屏，保留会话 · Ctrl-b x / Shift+X；可恢复"), "kill_pane", {}],
     ] as const) {
       const button = document.createElement("button");
       button.type = "button";
-      button.textContent = label;
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("class", "ui-icon");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("aria-hidden", "true");
+      const path = document.createElementNS(svg.namespaceURI, "path");
+      path.setAttribute("d", icon);
+      svg.append(path);
+      button.append(svg);
       button.title = title;
       button.setAttribute("aria-label", title);
       button.addEventListener("click", () => actions.command(command, params));
-      header.append(button);
+      controls.append(button);
     }
+    header.append(controls);
     this.conversation.className = "conversation";
     this.conversation.tabIndex = 0;
     this.conversation.setAttribute("aria-label", t("Conversation history", "对话历史"));
@@ -630,6 +646,14 @@ export class AgentPane {
     this.modelEffort.classList.toggle("hidden", Boolean(external));
     this.modelConnection.disabled = Boolean(external) || !config || !this.synchronized || busy || AgentPane.languageChangePending || !this.actions.openModelConnection;
     this.modelConnection.classList.toggle("loading", !config);
+    this.modelConnection.classList.toggle("external-route", Boolean(external));
+    if (external) {
+      this.modelConnection.removeAttribute("aria-haspopup");
+      this.modelConnection.removeAttribute("aria-controls");
+    } else {
+      this.modelConnection.setAttribute("aria-haspopup", "dialog");
+      this.modelConnection.setAttribute("aria-controls", "connection-dialog");
+    }
     const usingChatGptPlan = config && (config.provider ?? "chatgpt") === "chatgpt" && this.actions.hasChatGptPlan?.();
     this.chatGptPlanUsage.classList.toggle("hidden", !usingChatGptPlan);
     if (!config) {
@@ -658,7 +682,7 @@ export class AgentPane {
 
   update(): void {
     this.title.textContent = this.opened ? sessionDisplayTitle(this.opened.session) : t("Opening session…", "正在打开会话…");
-    this.title.title = this.state.cwd;
+    this.title.title = `${this.title.textContent}\n${this.state.cwd}`;
     const running = isSessionBusy(this.opened?.state, this.opened?.activity);
     this.updateModelConnection(running);
     const stopping = this.opened?.activity?.phase === "stopping" || this.opened?.external?.stopping === true;
@@ -693,6 +717,7 @@ export class AgentPane {
     this.maintenance.classList.toggle("hidden", !pending.length && !paused && !queued.length);
     this.permissionMenu.classList.toggle("hidden", Boolean(this.opened?.external));
     this.status.textContent = this.disconnected ? t("Runtime disconnected", "服务已断开") : this.syncStatus === "syncing" ? t("Syncing", "正在同步") : this.syncStatus === "failed" ? t("Sync failed", "同步失败") : this.copyMode ? "COPY" : stopping ? t("◷ Stopping", "◷ 正在停止") : this.waiting ? t("◷ Awaiting approval", "◷ 待授权") : running ? t("● Running", "● 进行中") : this.opened?.state.phase === "failed" ? t("Incomplete", "未完成") : this.opened?.state.phase === "aborted" ? t("Stopped", "已停止") : "";
+    this.status.title = this.status.textContent;
     const writeGranted = this.opened?.permissions?.workspaceWrite === true;
     const commands = this.opened?.permissions?.commands ?? [];
     const mcpTools = this.opened?.permissions?.mcpTools ?? [];

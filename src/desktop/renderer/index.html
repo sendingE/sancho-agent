@@ -9,12 +9,14 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Sancho</title>
     <link rel="icon" type="image/png" href="./assets/icon.png" />
+    <link rel="stylesheet" href="./appearance.css" />
     <link rel="stylesheet" href="./styles.css" />
     <link rel="stylesheet" href="./context.css" />
+    <link rel="stylesheet" href="./workbench.css" />
   </head>
   <body>
     <div class="app-shell">
-      <aside class="sidebar">
+      <aside id="session-sidebar" class="sidebar" aria-label="Sessions" data-zh-aria-label="会话">
         <div class="drag-region"></div>
         <div class="brand-row">
           <!-- Sidebar-only viewport: omit the master's dark frame and square export padding. -->
@@ -45,11 +47,16 @@
 
       <main class="main-panel">
         <header class="topbar">
-          <button id="workspace-button" class="workspace-button" type="button" title="Choose workspace" data-zh-title="选择工作区">
-            <svg class="ui-icon folder-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 7V5a2 2 0 0 1 2-2h5l3 4h6a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" /></svg>
-            <span id="workspace-name" data-zh="工作区">Workspace</span>
-            <svg class="ui-icon chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m8 10 4 4 4-4" /></svg>
-          </button>
+          <div class="workspace-location">
+            <button id="sidebar-toggle" class="chrome-button" type="button" aria-controls="session-sidebar" aria-expanded="true" aria-label="Hide sessions" data-zh-aria-label="隐藏会话" title="Hide sessions" data-zh-title="隐藏会话">
+              <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M9 5v14M5.8 9h.5m-.5 3h.5"/></svg>
+            </button>
+            <button id="workspace-button" class="workspace-button" type="button" title="Choose workspace" data-zh-title="选择工作区">
+              <svg class="ui-icon folder-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 7V5a2 2 0 0 1 2-2h5l3 4h6a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" /></svg>
+              <span id="workspace-name" data-zh="工作区">Workspace</span>
+              <svg class="ui-icon chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m8 10 4 4 4-4" /></svg>
+            </button>
+          </div>
           <div class="topbar-controls">
             <div class="toolbar-actions" role="group" aria-label="Workspace tools" data-zh-aria-label="工作区工具">
               <button id="context-button" class="toolbar-icon-button" type="button" aria-label="Context tray" data-zh-aria-label="暂存区" aria-haspopup="dialog" title="Open the separate context tray window" data-zh-title="打开独立资料暂存区" data-tooltip="Context tray" data-zh-data-tooltip="暂存区">
@@ -74,6 +81,9 @@
                 <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="m7 9 3 3-3 3m6 0h4" /></svg>
               </button>
             </div>
+            <button id="appearance-button" class="chrome-button appearance-control" type="button" aria-label="Appearance" data-zh-aria-label="外观" aria-haspopup="dialog" aria-controls="appearance-dialog" title="Appearance" data-zh-title="外观">
+              <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8"/><path d="M12 4v16m0-4a4 4 0 0 0 0-8"/></svg>
+            </button>
           </div>
         </header>
 
@@ -90,12 +100,37 @@
           <span id="prefix-state" class="prefix-state">Ctrl-b</span>
           <span id="pane-status" data-zh="1 标签 · 1 分屏">Tabs: 1 · Panes: 1</span>
           <span class="status-spacer"></span>
-          <span data-zh="鼠标已启用">mouse on</span>
-          <span class="status-separator">·</span>
           <button id="help-button" type="button" data-zh="? 快捷键">? Shortcuts</button>
         </footer>
       </main>
     </div>
+
+    <dialog id="appearance-dialog" class="app-dialog appearance-dialog" aria-labelledby="appearance-heading" autofocus tabindex="-1">
+      <header class="dialog-header">
+        <div class="dialog-header-copy"><h2 id="appearance-heading" class="dialog-title" data-zh="外观">Appearance</h2></div>
+        <button class="dialog-close" data-close="appearance-dialog" type="button" aria-label="Close" data-zh-aria-label="关闭" title="Close" data-zh-title="关闭"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
+      </header>
+      <div class="dialog-body">
+        <section class="appearance-group" aria-labelledby="appearance-sancho-heading">
+          <h3 id="appearance-sancho-heading" data-zh="主题">Theme</h3>
+          <div class="appearance-options">
+            <button class="appearance-option" type="button" data-appearance-option="system" aria-pressed="false"><span class="appearance-swatch dual-swatch" aria-hidden="true"><span data-theme="light"></span><span data-theme="dark"></span></span><span data-zh="跟随系统">System</span></button>
+            <button class="appearance-option" type="button" data-appearance-option="light" aria-pressed="false"><span class="appearance-swatch" data-theme="light" aria-hidden="true"></span><span data-zh="浅色">Light</span></button>
+            <button class="appearance-option" type="button" data-appearance-option="dark" aria-pressed="false"><span class="appearance-swatch" data-theme="dark" aria-hidden="true"></span><span data-zh="深色">Dark</span></button>
+          </div>
+        </section>
+        <section class="appearance-group appearance-terminal" aria-labelledby="appearance-terminal-heading">
+          <h3 id="appearance-terminal-heading" data-zh="终端配色">Terminal palettes</h3>
+          <div class="appearance-options">
+            <button class="appearance-option" type="button" data-appearance-option="nord" aria-pressed="false"><span class="appearance-swatch" data-theme="nord" aria-hidden="true"></span><span>Nord</span></button>
+            <button class="appearance-option" type="button" data-appearance-option="tokyo-night" aria-pressed="false"><span class="appearance-swatch" data-theme="tokyo-night" aria-hidden="true"></span><span>Tokyo Night</span></button>
+            <button class="appearance-option" type="button" data-appearance-option="mocha" aria-pressed="false"><span class="appearance-swatch" data-theme="mocha" aria-hidden="true"></span><span>Catppuccin Mocha</span></button>
+            <button class="appearance-option" type="button" data-appearance-option="gruvbox" aria-pressed="false"><span class="appearance-swatch" data-theme="gruvbox" aria-hidden="true"></span><span>Gruvbox</span></button>
+          </div>
+        </section>
+        <p id="appearance-error" class="appearance-error" role="alert" hidden></p>
+      </div>
+    </dialog>
 
     <dialog id="credentials-dialog" class="app-dialog credentials-dialog" aria-labelledby="credentials-heading" autofocus tabindex="-1">
       <header class="dialog-header">
