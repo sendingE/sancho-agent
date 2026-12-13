@@ -42,7 +42,6 @@ jobs:
       actions: read
     env:
       SANCHO_PREVIEW_SHA: ${{ github.sha }}
-      SANCHO_HOME: ${{ runner.temp }}/sancho-preview-home
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -58,6 +57,7 @@ jobs:
           test "${#RECIPIENT_CERTIFICATE}" -le 8192
           printf '%s' "$RECIPIENT_CERTIFICATE" | /usr/bin/base64 -D > "$RUNNER_TEMP/preview-recipient.pem"
           /usr/bin/openssl x509 -in "$RUNNER_TEMP/preview-recipient.pem" -checkend 0 -noout
+          printf 'SANCHO_HOME=%s/sancho-preview-home\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
